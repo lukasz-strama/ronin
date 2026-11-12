@@ -2,8 +2,9 @@
 # C23 + SDL2
 
 CC      = gcc
-CFLAGS  = -std=c23 -Wall -Wextra -pedantic -g -march=native -DUSE_SIMD
-LDFLAGS = $(shell pkg-config --libs sdl2) -lm -lpthread
+OPTFLAGS ?= -O3 -flto
+CFLAGS  = $(OPTFLAGS) -std=c23 -Wall -Wextra -pedantic -g -march=native -DUSE_SIMD
+LDFLAGS = $(OPTFLAGS) $(shell pkg-config --libs sdl2) -lm -lpthread
 CFLAGS += $(shell pkg-config --cflags sdl2)
 CFLAGS += -I src
 
@@ -49,9 +50,9 @@ $(STB_IMAGE_DEST):
 		exit 1; \
 	fi
 
-$(OBJDIR)/%.o: src/%.c $(STB_IMAGE_DEST)
+$(OBJDIR)/%.o: src/%.c $(STB_IMAGE_DEST) Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 clean:
 	rm -rf $(OBJDIR) $(TARGET)
@@ -62,7 +63,21 @@ run: $(TARGET)
 $(OBJDIR)/test_floor_culling: tests/test_floor_culling.c $(filter-out $(OBJDIR)/core/main.o,$(OBJ))
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-test: $(OBJDIR)/test_floor_culling
-	./$(OBJDIR)/test_floor_culling
+$(OBJDIR)/test_threaded_render: tests/test_threaded_render.c $(filter-out $(OBJDIR)/core/main.o,$(OBJ))
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-.PHONY: all clean run test
+test: $(OBJDIR)/test_floor_culling $(OBJDIR)/test_threaded_render
+	./$(OBJDIR)/test_floor_culling
+	./$(OBJDIR)/test_threaded_render
+
+$(OBJDIR)/bench_render: tests/bench_render.c $(filter-out $(OBJDIR)/core/main.o,$(OBJ))
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+bench: $(OBJDIR)/bench_render
+	./$(OBJDIR)/bench_render default
+	./$(OBJDIR)/bench_render fc4
+	./$(OBJDIR)/bench_render curvedm
+
+-include $(OBJ:.o=.d)
+
+.PHONY: all clean run test bench
