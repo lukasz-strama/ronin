@@ -60,6 +60,19 @@ static RenderCmd g_cmd_buffer[MAX_RENDER_CMDS];
 static int g_cmd_count = 0;
 static bool g_threaded = false;
 
+#define MAX_BINNED_TILES 4096
+#define MAX_TILE_REFERENCES (MAX_RENDER_CMDS * 16)
+
+typedef struct {
+    int first;
+    int count;
+} TileBin;
+
+static TileBin g_tile_bins[MAX_BINNED_TILES];
+static int g_tile_commands[MAX_TILE_REFERENCES];
+static bool g_tiles_binned = false;
+static int g_bin_columns = 0;
+
 void render_set_fog(bool enabled, float start, float end, uint32_t color)
 {
     g_fog_enabled = enabled;
@@ -988,9 +1001,17 @@ static void tile_rasterize(int tile_x, int tile_y, int tile_w, int tile_h,
                            void *userdata)
 {
     (void)userdata;
-    for (int i = 0; i < g_cmd_count; i++)
+    int first = 0;
+    int count = g_cmd_count;
+    if (g_tiles_binned) {
+        const TileBin *bin = &g_tile_bins[(tile_y / TILE_SIZE) * g_bin_columns + tile_x / TILE_SIZE];
+        first = bin->first;
+        count = bin->count;
+    }
+    for (int i = 0; i < count; i++)
     {
-        const RenderCmd *cmd = &g_cmd_buffer[i];
+        int index = g_tiles_binned ? g_tile_commands[first + i] : i;
+        const RenderCmd *cmd = &g_cmd_buffer[index];
         if (cmd->textured)
             tile_fill_textured(cmd, tile_x, tile_y, tile_w, tile_h);
         else
@@ -1014,6 +1035,69 @@ void render_begin_commands(void)
     g_cmd_count = 0;
 }
 
+static bool command_tile_bounds(const RenderCmd *cmd, int *x0, int *y0, int *x1, int *y1) {
+    int min_x = min3(cmd->x0, cmd->x1, cmd->x2);
+    int max_x = max3(cmd->x0, cmd->x1, cmd->x2);
+    int min_y = min3(cmd->y0, cmd->y1, cmd->y2);
+    int max_y = max3(cmd->y0, cmd->y1, cmd->y2);
+    if (max_x < 0 || max_y < 0 || min_x >= RENDER_WIDTH || min_y >= RENDER_HEIGHT) {
+        return false;
+    }
+    *x0 = (min_x < 0 ? 0 : min_x) / TILE_SIZE;
+    *y0 = (min_y < 0 ? 0 : min_y) / TILE_SIZE;
+    *x1 = (max_x >= RENDER_WIDTH ? RENDER_WIDTH - 1 : max_x) / TILE_SIZE;
+    *y1 = (max_y >= RENDER_HEIGHT ? RENDER_HEIGHT - 1 : max_y) / TILE_SIZE;
+    return true;
+}
+
+static bool bin_commands(int tiles_x, int tiles_y) {
+    int total_tiles = tiles_x * tiles_y;
+    if (total_tiles > MAX_BINNED_TILES) {
+        return false;
+    }
+    for (int i = 0; i < total_tiles; i++) {
+        g_tile_bins[i].count = 0;
+    }
+    int references = 0;
+    for (int i = 0; i < g_cmd_count; i++) {
+        int x0, y0, x1, y1;
+        if (!command_tile_bounds(&g_cmd_buffer[i], &x0, &y0, &x1, &y1)) {
+            continue;
+        }
+        references += (x1 - x0 + 1) * (y1 - y0 + 1);
+        // Oversized frames retain the original rasterization path.
+        if (references > MAX_TILE_REFERENCES) {
+            return false;
+        }
+        for (int y = y0; y <= y1; y++) {
+            for (int x = x0; x <= x1; x++) {
+                g_tile_bins[y * tiles_x + x].count++;
+            }
+        }
+    }
+    int offset = 0;
+    for (int i = 0; i < total_tiles; i++) {
+        g_tile_bins[i].first = offset;
+        offset += g_tile_bins[i].count;
+        g_tile_bins[i].count = 0;
+    }
+    // Preserve submission order so depth ties and shared edges render identically.
+    for (int i = 0; i < g_cmd_count; i++) {
+        int x0, y0, x1, y1;
+        if (!command_tile_bounds(&g_cmd_buffer[i], &x0, &y0, &x1, &y1)) {
+            continue;
+        }
+        for (int y = y0; y <= y1; y++) {
+            for (int x = x0; x <= x1; x++) {
+                TileBin *bin = &g_tile_bins[y * tiles_x + x];
+                g_tile_commands[bin->first + bin->count++] = i;
+            }
+        }
+    }
+    g_bin_columns = tiles_x;
+    return true;
+}
+
 void render_flush_commands(void)
 {
     if (g_cmd_count == 0)
@@ -1022,6 +1106,7 @@ void render_flush_commands(void)
     int tiles_x = (RENDER_WIDTH + TILE_SIZE - 1) / TILE_SIZE;
     int tiles_y = (RENDER_HEIGHT + TILE_SIZE - 1) / TILE_SIZE;
 
+    g_tiles_binned = bin_commands(tiles_x, tiles_y);
     threadpool_dispatch(tiles_x, tiles_y, TILE_SIZE,
                         RENDER_WIDTH, RENDER_HEIGHT,
                         tile_rasterize, NULL);
