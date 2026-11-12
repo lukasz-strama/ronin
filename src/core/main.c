@@ -38,6 +38,16 @@
 static uint32_t *framebuffer = NULL;
 static float *zbuffer = NULL;
 
+static void game_set_state(GameState *state, GameState next_state) {
+    *state = next_state;
+    // Text input enables compositor input methods; only the console needs it.
+    if (next_state == GAME_STATE_CONSOLE) {
+        SDL_StartTextInput();
+    } else {
+        SDL_StopTextInput();
+    }
+}
+
 int main(int argc, char *argv[])
 {
     (void)argc;
@@ -227,7 +237,8 @@ int main(int argc, char *argv[])
     Vec3 light_dir = vec3_normalize((Vec3){0.5f, 1.0f, -0.5f});
 
     // Game state machine
-    GameState game_state = GAME_STATE_PLAYING;
+    GameState game_state;
+    game_set_state(&game_state, GAME_STATE_PLAYING);
     Console console;
     console_init(&console);
     console_log(&console, "Engine console ready. Type 'help'.");
@@ -262,9 +273,6 @@ int main(int argc, char *argv[])
 
     Uint32 prev_time = SDL_GetTicks();
 
-    bool key_w = false, key_s = false, key_a = false, key_d = false;
-    bool key_space = false;
-    bool key_shift = false;
     bool shoot_requested = false;
     bool select_requested = false;
 
@@ -318,17 +326,18 @@ int main(int argc, char *argv[])
                     SDL_Keycode key = event.key.keysym.sym;
                     if (key == SDLK_BACKQUOTE)
                     {
-                        game_state = GAME_STATE_PLAYING;
+                        game_set_state(&game_state, GAME_STATE_PLAYING);
                         SDL_SetRelativeMouseMode(SDL_TRUE);
                         LOG_INFO("Console closed");
                     }
                     else if (key == SDLK_ESCAPE)
                     {
-                        game_state = GAME_STATE_PAUSED;
+                        game_set_state(&game_state, GAME_STATE_PAUSED);
                     }
                     else if (key == SDLK_RETURN)
                     {
                         console_execute(&console, &cmd_ctx);
+                        game_set_state(&game_state, game_state);
                     }
                     else if (key == SDLK_BACKSPACE)
                     {
@@ -379,7 +388,7 @@ int main(int argc, char *argv[])
                     {
                         if (menu_state == MENU_MAIN)
                         {
-                            game_state = GAME_STATE_PLAYING;
+                            game_set_state(&game_state, GAME_STATE_PLAYING);
                             SDL_SetRelativeMouseMode(SDL_TRUE);
                             LOG_INFO("Resumed");
                         }
@@ -390,7 +399,7 @@ int main(int argc, char *argv[])
                     }
                     else if (key == SDLK_BACKQUOTE)
                     {
-                        game_state = GAME_STATE_CONSOLE;
+                        game_set_state(&game_state, GAME_STATE_CONSOLE);
                         LOG_INFO("Console opened from pause");
                     }
                     else if (key == SDLK_q)
@@ -407,63 +416,17 @@ int main(int argc, char *argv[])
                 switch (event.key.keysym.sym)
                 {
                 case SDLK_ESCAPE:
-                    game_state = GAME_STATE_PAUSED;
+                    game_set_state(&game_state, GAME_STATE_PAUSED);
                     SDL_SetRelativeMouseMode(SDL_FALSE);
-                    key_w = key_s = key_a = key_d = false;
                     LOG_INFO("Paused");
                     break;
                 case SDLK_BACKQUOTE:
-                    game_state = GAME_STATE_CONSOLE;
+                    game_set_state(&game_state, GAME_STATE_CONSOLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE);
-                    key_w = key_s = key_a = key_d = false;
                     LOG_INFO("Console opened");
-                    break;
-                case SDLK_w:
-                    key_w = true;
-                    break;
-                case SDLK_s:
-                    key_s = true;
-                    break;
-                case SDLK_a:
-                    key_a = true;
-                    break;
-                case SDLK_d:
-                    key_d = true;
                     break;
                 case SDLK_b:
                     debug_aabb = !debug_aabb;
-                    break;
-                case SDLK_SPACE:
-                    key_space = true;
-                    break;
-                case SDLK_LSHIFT:
-                case SDLK_RSHIFT:
-                    key_shift = true;
-                    break;
-                }
-            }
-            if (event.type == SDL_KEYUP)
-            {
-                switch (event.key.keysym.sym)
-                {
-                case SDLK_w:
-                    key_w = false;
-                    break;
-                case SDLK_s:
-                    key_s = false;
-                    break;
-                case SDLK_a:
-                    key_a = false;
-                    break;
-                case SDLK_d:
-                    key_d = false;
-                    break;
-                case SDLK_SPACE:
-                    key_space = false;
-                    break;
-                case SDLK_LSHIFT:
-                case SDLK_RSHIFT:
-                    key_shift = false;
                     break;
                 }
             }
@@ -508,19 +471,22 @@ int main(int argc, char *argv[])
         // --- Update (only while playing) ---
         if (game_state == GAME_STATE_PLAYING)
         {
+            // Poll held controls after events have updated SDL's keyboard state.
+            const Uint8 *keys = SDL_GetKeyboardState(NULL);
+            bool input_focused = SDL_GetKeyboardFocus() == window;
             float current_speed = camera.fly_mode ? camera.fly_speed : CAMERA_WALK_SPEED;
-            if (key_shift)
+            if (input_focused && (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]))
                 current_speed *= 2.0f;
 
             float move_speed = current_speed * dt;
             Vec3 move_delta = {0, 0, 0};
-            if (key_w)
+            if (input_focused && keys[SDL_SCANCODE_W])
                 move_delta = vec3_add(move_delta, vec3_mul(camera.direction, move_speed));
-            if (key_s)
+            if (input_focused && keys[SDL_SCANCODE_S])
                 move_delta = vec3_add(move_delta, vec3_mul(camera.direction, -move_speed));
-            if (key_a)
+            if (input_focused && keys[SDL_SCANCODE_A])
                 move_delta = vec3_sub(move_delta, vec3_mul(camera.right, move_speed));
-            if (key_d)
+            if (input_focused && keys[SDL_SCANCODE_D])
                 move_delta = vec3_add(move_delta, vec3_mul(camera.right, move_speed));
 
             if (move_delta.x != 0 || move_delta.y != 0 || move_delta.z != 0)
@@ -528,7 +494,7 @@ int main(int argc, char *argv[])
 
             // Apply gravity and handle jumping
             camera_apply_gravity(&camera, dt);
-            if (key_space)
+            if (input_focused && keys[SDL_SCANCODE_SPACE])
                 camera_jump(&camera);
 
             scene_update(&scene, dt);
@@ -815,14 +781,14 @@ int main(int argc, char *argv[])
 
             if (action == 1) // Resume
             {
-                game_state = GAME_STATE_PLAYING;
+                game_set_state(&game_state, GAME_STATE_PLAYING);
                 SDL_SetRelativeMouseMode(SDL_TRUE);
                 menu_state = MENU_MAIN;
                 LOG_INFO("Resumed");
             }
             else if (action == 2) // Console
             {
-                game_state = GAME_STATE_CONSOLE;
+                game_set_state(&game_state, GAME_STATE_CONSOLE);
                 menu_state = MENU_MAIN;
                 LOG_INFO("Console opened from pause");
             }

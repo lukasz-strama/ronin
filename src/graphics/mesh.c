@@ -125,6 +125,7 @@ Mesh mesh_floor_tile(float x, float z, float size, uint32_t color)
         .faces = faces,
         .vertex_count = 4,
         .face_count = 2,
+        .bounds = aabb_from_vertices(verts, 4),
         .radius = bounding_radius_from_vertices(verts, 4)};
     return m;
 }

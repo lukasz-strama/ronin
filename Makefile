@@ -59,4 +59,10 @@ clean:
 run: $(TARGET)
 	./$(TARGET)
 
-.PHONY: all clean run
+$(OBJDIR)/test_floor_culling: tests/test_floor_culling.c $(filter-out $(OBJDIR)/core/main.o,$(OBJ))
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+test: $(OBJDIR)/test_floor_culling
+	./$(OBJDIR)/test_floor_culling
+
+.PHONY: all clean run test
