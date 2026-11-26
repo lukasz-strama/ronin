@@ -1,8 +1,6 @@
 #include "core/console.h"
-#include "core/level.h"
 #include "core/log.h"
 #include "core/threads.h"
-#include "graphics/render.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -14,7 +12,6 @@
 // Console overlay dimensions (in render-space pixels)
 #define CON_MARGIN_X 6
 #define CON_MARGIN_Y 6
-#define CON_WIDTH (RENDER_WIDTH - CON_MARGIN_X * 2)
 #define CON_HEIGHT 120
 #define CON_BG_COLOR 0xDD0A0A0A
 #define CON_BORDER 0xFF333333
@@ -78,8 +75,10 @@ void console_log(Console *con, const char *fmt, ...)
     con->scroll_offset = 0;
 }
 
+#define CON_GLYPH_WIDTH 8
+#define CON_GLYPH_HEIGHT 8
 #define CON_PAD 4
-#define CON_MAX_VISIBLE ((CON_HEIGHT - FONT_GLYPH_H - CON_PAD * 3) / (FONT_GLYPH_H + 1))
+#define CON_MAX_VISIBLE ((CON_HEIGHT - CON_GLYPH_HEIGHT - CON_PAD * 3) / (CON_GLYPH_HEIGHT + 1))
 
 void console_scroll(Console *con, int delta)
 {
@@ -94,174 +93,173 @@ void console_scroll(Console *con, int delta)
         con->scroll_offset = max_offset;
 }
 
-void console_draw(const Console *con, const Font *font)
+void console_draw(RoninEngine *engine, const Console *con)
 {
+    int render_width;
+    roninGetRenderResolution(engine, &render_width, NULL);
+    int width = render_width - CON_MARGIN_X * 2;
     int x0 = CON_MARGIN_X;
     int y0 = CON_MARGIN_Y;
+    roninDrawFilledRectangle(engine, x0, y0, width, CON_HEIGHT, CON_BG_COLOR);
+    roninDrawRectangle(engine, x0, y0, width, CON_HEIGHT, CON_BORDER);
 
-    // Semi-transparent background
-    for (int py = y0; py < y0 + CON_HEIGHT; py++)
-    {
-        for (int px = x0; px < x0 + CON_WIDTH; px++)
-        {
-            render_set_pixel(px, py, CON_BG_COLOR);
-        }
-    }
-
-    for (int px = x0; px < x0 + CON_WIDTH; px++)
-    {
-        render_set_pixel(px, y0, CON_BORDER);
-        render_set_pixel(px, y0 + CON_HEIGHT - 1, CON_BORDER);
-    }
-
-    for (int py = y0; py < y0 + CON_HEIGHT; py++)
-    {
-        render_set_pixel(x0, py, CON_BORDER);
-        render_set_pixel(x0 + CON_WIDTH - 1, py, CON_BORDER);
-    }
-
-    int pad = CON_PAD;
-    int text_y = y0 + pad;
-
-    int max_visible = CON_MAX_VISIBLE;
-
+    int text_y = y0 + CON_PAD;
     int end_index = con->log_count - con->scroll_offset;
-    if (end_index > con->log_count)
-        end_index = con->log_count;
-
-    int start_index = end_index - max_visible;
+    int start_index = end_index - CON_MAX_VISIBLE;
     if (start_index < 0)
         start_index = 0;
 
-    static int last_offset = -1;
-    if (con->scroll_offset != last_offset)
-    {
-        last_offset = con->scroll_offset;
-    }
-
     for (int i = start_index; i < end_index; i++)
     {
-        hud_draw_text(font, x0 + pad, text_y, con->log[i], CON_LOG_CLR);
-        text_y += FONT_GLYPH_H + 1;
+        roninDrawText(engine, con->log[i], x0 + CON_PAD, text_y, CON_LOG_CLR);
+        text_y += CON_GLYPH_HEIGHT + 1;
     }
 
-    // Separator line above input
-    int input_y = y0 + CON_HEIGHT - FONT_GLYPH_H - pad - 2;
-    for (int px = x0 + 1; px < x0 + CON_WIDTH - 1; px++)
-    {
-        render_set_pixel(px, input_y - 2, CON_BORDER);
-    }
+    int input_y = y0 + CON_HEIGHT - CON_GLYPH_HEIGHT - CON_PAD - 2;
+    roninDrawLine(engine, x0 + 1, input_y - 2, x0 + width - 2, input_y - 2, CON_BORDER);
+    roninDrawText(engine, ">", x0 + CON_PAD, input_y, CON_PROMPT);
+    int input_x = x0 + CON_PAD + CON_GLYPH_WIDTH + 2;
+    roninDrawText(engine, con->input, input_x, input_y, CON_TEXT_CLR);
 
-    hud_draw_text(font, x0 + pad, input_y, ">", CON_PROMPT);
-
-    hud_draw_text(font, x0 + pad + FONT_GLYPH_W + 2, input_y,
-                  con->input, CON_TEXT_CLR);
-
-    static int blink = 0;
+    static unsigned blink;
     blink++;
     if ((blink / 20) % 2 == 0)
+        roninDrawFilledRectangle(engine, input_x + con->cursor * CON_GLYPH_WIDTH, input_y,
+                                 CON_GLYPH_WIDTH, CON_GLYPH_HEIGHT, CON_TEXT_CLR);
+}
+
+bool demo_track_entity(CommandContext *ctx, RoninEntityId entity, const char *level_type)
+{
+    if (!entity)
+        return false;
+    if (ctx->entity_slot_count >= DEMO_ENTITY_SLOT_LIMIT)
     {
-        int cx = x0 + pad + FONT_GLYPH_W + 2 + con->cursor * FONT_GLYPH_W;
-        hud_blit_rect(cx, input_y, FONT_GLYPH_W, FONT_GLYPH_H, CON_TEXT_CLR);
+        roninDestroyEntity(ctx->engine, entity);
+        return false;
     }
+
+    ctx->entities[ctx->entity_slot_count++] = (DemoEntity){.id = entity, .level_type = level_type};
+    return true;
+}
+
+int demo_get_entity_slot(const CommandContext *ctx, RoninEntityId entity)
+{
+    if (entity)
+    {
+        for (int i = 0; i < ctx->entity_slot_count; i++)
+        {
+            if (ctx->entities[i].id == entity)
+                return i;
+        }
+    }
+    return -1;
 }
 
 static int load_demo_map(const char *path, CommandContext *ctx)
 {
-    if (!roninLoadWorldGeometryFromFile(ctx->engine, path))
+    char *saved_path = malloc(strlen(path) + 1);
+    if (!saved_path)
         return 1;
+    strcpy(saved_path, path);
 
-    // Keep slot zero reserved for the map in the demo's numeric entity commands.
-    memset(ctx->scene->entities, 0, sizeof(ctx->scene->entities));
-    ctx->scene->count = 1;
-    ctx->scene->entities[0].chunked = true;
-    memset(ctx->hit_timers, 0, MAX_ENTITIES * sizeof(*ctx->hit_timers));
-    *ctx->selected_entity = -1;
-    ctx->camera->collider_count = 0;
+    if (!roninLoadWorldGeometryFromFile(ctx->engine, path))
+    {
+        free(saved_path);
+        return 1;
+    }
+
+    RoninEntityId entity;
+    while ((entity = roninGetEntityIdAtIndex(ctx->engine, 0)))
+        roninDestroyEntity(ctx->engine, entity);
+
+    // Slot zero is reserved for the world in the demo's numeric commands.
+    memset(ctx->entities, 0, sizeof(ctx->entities));
+    ctx->entity_slot_count = 1;
+    ctx->selected_entity = RONIN_INVALID_ENTITY_ID;
+    roninClearCameraColliders(ctx->engine);
     roninSetCameraCollisionEnabled(ctx->engine, true);
     roninSetCameraPosition(ctx->engine, (Vec3){0, 2, -5});
     roninSetCameraOrientation(ctx->engine, 0, 0);
-    snprintf(ctx->current_map_path, LEVEL_MESH_PATH_MAX, "%s", path);
+    free(ctx->current_map_path);
+    ctx->current_map_path = saved_path;
     return 0;
 }
 
-static void register_demo_entity(CommandContext *ctx, RoninEntityId entity)
+static bool spawn_demo_entity(CommandContext *ctx, const RoninModel *model, Vec3 position,
+                              float scale, const char *level_type)
 {
+    RoninEntityId entity = roninCreateEntityFromModel(ctx->engine, model, position, scale);
+    if (!demo_track_entity(ctx, entity, level_type))
+        return false;
+
     AABB bounds;
     roninSetEntityRotationSpeed(ctx->engine, entity, (Vec3){0, 0.8f, 0});
     if (roninGetEntityBounds(ctx->engine, entity, &bounds))
-        camera_add_collider(ctx->camera, bounds);
+        roninAddCameraCollider(ctx->engine, bounds);
+    return true;
 }
 
 static int load_demo_level(const char *path, CommandContext *ctx)
 {
-    Scene *scene = ctx->scene;
-    Camera *camera = ctx->camera;
-    Mesh *cube_mesh = ctx->cube_mesh;
-    LevelData data;
-    if (level_parse(path, &data) != 0)
+    RoninEngine *engine = ctx->engine;
+    RoninLevel *level = roninLoadLevelFromFile(engine, path);
+    if (!level)
         return 1;
 
-    if (data.has_mesh)
+    const char *geometry = roninGetLevelWorldGeometryPath(engine, level);
+    if (geometry)
     {
-        if (load_demo_map(data.mesh_path, ctx) != 0)
+        if (load_demo_map(geometry, ctx) != 0)
+        {
+            roninUnloadLevel(engine, level);
             return 1;
+        }
     }
     else
     {
-        // Keep static scenery when a level supplies only entity definitions.
-        for (int i = 0; i < scene->count; i++)
+        // Keep static scenery when the level supplies only entity definitions.
+        for (int i = 0; i < ctx->entity_slot_count; i++)
         {
-            if (scene->entities[i].pickable)
-                scene->entities[i].active = false;
+            RoninEntityId entity = ctx->entities[i].id;
+            if (roninIsEntityPickable(engine, entity))
+                roninDestroyEntity(engine, entity);
         }
+        ctx->selected_entity = RONIN_INVALID_ENTITY_ID;
     }
 
-    // Spawn entities from definitions
-    for (int i = 0; i < data.entity_count; i++)
+    Vec3 position;
+    float yaw, pitch;
+    if (roninGetLevelPlayerStart(engine, level, &position, &yaw))
     {
-        EntityDef *def = &data.entities[i];
-        Vec3 pos = {def->x, def->y, def->z};
-
-        if (strcmp(def->type, "player_start") == 0)
-        {
-            roninSetCameraPosition(ctx->engine, pos);
-            roninSetCameraOrientation(ctx->engine, def->rot_y * (3.14159265f / 180.0f),
-                                      camera->pitch);
-            LOG_INFO("Player start at (%.1f, %.1f, %.1f)", pos.x, pos.y, pos.z);
-        }
-        else if (strcmp(def->type, "teapot") == 0)
-        {
-            RoninEntityId entity = roninCreateEntityFromModel(ctx->engine, ctx->teapot, pos, 0.4f);
-            if (entity)
-                register_demo_entity(ctx, entity);
-        }
-        else if (strcmp(def->type, "cube") == 0)
-        {
-            if (cube_mesh)
-            {
-                int idx = scene_add_mesh(scene, cube_mesh, pos, 1.0f);
-                if (idx >= 0)
-                    register_demo_entity(ctx, scene->entities[idx].id);
-            }
-        }
-        else if (strcmp(def->type, "light_point") == 0)
-        {
-            LOG_INFO("Light point at (%.1f, %.1f, %.1f) - not implemented yet",
-                     pos.x, pos.y, pos.z);
-        }
-        else
-        {
-            LOG_WARN("Unknown entity type: %s", def->type);
-        }
+        roninGetCameraOrientation(engine, NULL, &pitch);
+        roninSetCameraPosition(engine, position);
+        roninSetCameraOrientation(engine, yaw, pitch);
+        LOG_INFO("Player start at (%.1f, %.1f, %.1f)", position.x, position.y, position.z);
     }
 
+    int count = roninGetLevelEntityCount(engine, level);
+    for (int i = 0; i < count; i++)
+    {
+        RoninLevelEntityDefinition definition;
+        if (!roninGetLevelEntityDefinition(engine, level, i, &definition))
+            continue;
+        if (strcmp(definition.type, "teapot") == 0)
+            spawn_demo_entity(ctx, ctx->teapot, definition.position, 0.4f, "teapot");
+        else if (strcmp(definition.type, "cube") == 0)
+            spawn_demo_entity(ctx, ctx->cube, definition.position, 1.0f, "cube");
+        else if (strcmp(definition.type, "light_point") == 0)
+            LOG_INFO("Light point at (%.1f, %.1f, %.1f) - not implemented yet",
+                     definition.position.x, definition.position.y, definition.position.z);
+        else
+            LOG_WARN("Unknown entity type: %s", definition.type);
+    }
+
+    roninUnloadLevel(engine, level);
     LOG_INFO("Level loaded: %s", path);
     return 0;
 }
 
-static int save_demo_level(const char *path, const Scene *scene, const Camera *camera,
-               const char *map_path)
+static int save_demo_level(const char *path, const CommandContext *ctx)
 {
     FILE *fp = fopen(path, "w");
     if (!fp)
@@ -271,52 +269,36 @@ static int save_demo_level(const char *path, const Scene *scene, const Camera *c
     }
 
     fprintf(fp, "# Level saved by engine\n\n");
+    if (ctx->current_map_path)
+        fprintf(fp, "mesh %s\n\n", ctx->current_map_path);
 
-    // Save map path if set
-    if (map_path && map_path[0] != '\0')
-    {
-        fprintf(fp, "mesh %s\n\n", map_path);
-    }
-
-    // Save camera position and rotation
-    if (camera)
-    {
-        fprintf(fp, "# Camera format: player_start <x> <y> <z> <yaw>\n");
-        fprintf(fp, "player_start  %.2f  %.2f  %.2f   %.2f\n\n",
-                camera->position.x, camera->position.y, camera->position.z,
-                camera->yaw * (180.0f / 3.14159265f));
-    }
-
+    Vec3 camera_position = roninGetCameraPosition(ctx->engine);
+    float yaw;
+    roninGetCameraOrientation(ctx->engine, &yaw, NULL);
+    fprintf(fp, "# Camera format: player_start <x> <y> <z> <yaw>\n");
+    fprintf(fp, "player_start  %.2f  %.2f  %.2f   %.2f\n\n",
+            camera_position.x, camera_position.y, camera_position.z,
+            yaw * (180.0f / 3.14159265f));
     fprintf(fp, "# Entity format: entity <type> <x> <y> <z> <rot_y>\n");
 
     int saved = 0;
-    for (int i = 0; i < scene->count; i++)
+    for (int i = 0; i < ctx->entity_slot_count; i++)
     {
-        const Entity *ent = &scene->entities[i];
-        if (!ent->active || !ent->pickable)
-            continue;
-
-        const char *type_str = NULL;
-        if (ent->type == ENTITY_OBJ_MESH)
-        {
-            type_str = "teapot";
-        }
-        else if (ent->type == ENTITY_MESH && ent->render_mode == RENDER_FLAT_SHADED)
-        {
-            type_str = "cube";
-        }
-
-        if (type_str)
+        const DemoEntity *entity = &ctx->entities[i];
+        Vec3 position, rotation;
+        if (entity->level_type && roninIsEntityPickable(ctx->engine, entity->id) &&
+            roninGetEntityPosition(ctx->engine, entity->id, &position) &&
+            roninGetEntityRotation(ctx->engine, entity->id, &rotation))
         {
             fprintf(fp, "entity %s  %.2f  %.2f  %.2f   %.1f\n",
-                    type_str,
-                    ent->position.x, ent->position.y, ent->position.z,
-                    ent->rotation.y * (180.0f / 3.14159265f));
+                    entity->level_type, position.x, position.y, position.z,
+                    rotation.y * (180.0f / 3.14159265f));
             saved++;
         }
     }
 
-    fclose(fp);
+    if (fclose(fp) != 0)
+        return 1;
     LOG_INFO("Level saved: %s (%d entities)", path, saved);
     return 0;
 }
@@ -416,10 +398,8 @@ void console_execute(Console *con, CommandContext *ctx)
                                   vec3_mul(roninGetCameraForwardDirection(ctx->engine), 5.0f));
         spawn_pos.y -= 1.0f;
 
-        RoninEntityId entity = roninCreateEntityFromModel(ctx->engine, ctx->teapot, spawn_pos, 0.4f);
-        if (entity)
+        if (spawn_demo_entity(ctx, ctx->teapot, spawn_pos, 0.4f, "teapot"))
         {
-            register_demo_entity(ctx, entity);
             console_log(con, "Spawned teapot at (%.1f, %.1f, %.1f)",
                         spawn_pos.x, spawn_pos.y, spawn_pos.z);
         }
@@ -433,19 +413,15 @@ void console_execute(Console *con, CommandContext *ctx)
              strcmp(tokens[1], "speed") == 0)
     {
         float spd = (float)atof(tokens[2]);
-        for (int i = 0; i < ctx->scene->count; i++)
+        int count = roninGetEntityCount(ctx->engine);
+        for (int i = 0; i < count; i++)
         {
-            Entity *ent = &ctx->scene->entities[i];
-            Vec3 rs = ent->rotation_speed;
-            if (rs.x != 0 || rs.y != 0 || rs.z != 0)
-            {
-                float len = vec3_length(rs);
-                if (len > 0.001f)
-                {
-                    Vec3 dir = vec3_normalize(rs);
-                    ent->rotation_speed = vec3_mul(dir, spd);
-                }
-            }
+            RoninEntityId entity = roninGetEntityIdAtIndex(ctx->engine, i);
+            Vec3 rotation_speed;
+            if (roninGetEntityRotationSpeed(ctx->engine, entity, &rotation_speed) &&
+                vec3_length(rotation_speed) > 0.001f)
+                roninSetEntityRotationSpeed(ctx->engine, entity,
+                                            vec3_mul(vec3_normalize(rotation_speed), spd));
         }
         console_log(con, "Rotation speed set to %.2f", spd);
     }
@@ -497,8 +473,7 @@ void console_execute(Console *con, CommandContext *ctx)
     // --- deselect ---
     else if (strcmp(tokens[0], "deselect") == 0)
     {
-        if (ctx->selected_entity)
-            *ctx->selected_entity = -1;
+        ctx->selected_entity = RONIN_INVALID_ENTITY_ID;
         console_log(con, "Selection cleared");
     }
     // --- load <filename> ---
@@ -541,8 +516,7 @@ void console_execute(Console *con, CommandContext *ctx)
     // --- save_level <filename> ---
     else if (strcmp(tokens[0], "save_level") == 0 && ntokens >= 2)
     {
-        if (save_demo_level(tokens[1], ctx->scene, ctx->camera,
-                       ctx->current_map_path) == 0)
+        if (save_demo_level(tokens[1], ctx) == 0)
         {
             console_log(con, "Saved: %s", tokens[1]);
         }
@@ -577,20 +551,21 @@ void console_execute(Console *con, CommandContext *ctx)
         // Check if using selected entity or entity number
         if (strcmp(tokens[1], "selected") == 0 || strcmp(tokens[1], "sel") == 0)
         {
-            ent_idx = *ctx->selected_entity;
+            ent_idx = demo_get_entity_slot(ctx, ctx->selected_entity);
         }
         else
         {
             ent_idx = atoi(tokens[1]);
         }
 
-        if (ent_idx >= 0 && ent_idx < ctx->scene->count &&
-            ctx->scene->entities[ent_idx].active)
+        RoninEntityId entity = ent_idx >= 0 && ent_idx < ctx->entity_slot_count ?
+            ctx->entities[ent_idx].id : RONIN_INVALID_ENTITY_ID;
+        if (roninIsEntityValid(ctx->engine, entity))
         {
             float x = (float)atof(tokens[2]);
             float y = (float)atof(tokens[3]);
             float z = ntokens >= 5 ? (float)atof(tokens[4]) : 0.0f;
-            if (!roninSetEntityPosition(ctx->engine, ctx->scene->entities[ent_idx].id, (Vec3){x, y, z}))
+            if (!roninSetEntityPosition(ctx->engine, entity, (Vec3){x, y, z}))
             {
                 console_log(con, "ERROR: invalid entity position");
                 console_clear_input(con);
@@ -606,8 +581,9 @@ void console_execute(Console *con, CommandContext *ctx)
     // --- fly ---
     else if (strcmp(tokens[0], "fly") == 0)
     {
-        roninSetCameraCollisionEnabled(ctx->engine, ctx->camera->fly_mode);
-        console_log(con, "Fly mode: %s", ctx->camera->fly_mode ? "ON" : "OFF");
+        bool fly_mode = roninIsCameraCollisionEnabled(ctx->engine);
+        roninSetCameraCollisionEnabled(ctx->engine, !fly_mode);
+        console_log(con, "Fly mode: %s", fly_mode ? "ON" : "OFF");
     }
     // --- fly_speed <N> ---
     else if (strcmp(tokens[0], "fly_speed") == 0 && ntokens >= 2)
@@ -615,8 +591,10 @@ void console_execute(Console *con, CommandContext *ctx)
         float spd = (float)atof(tokens[1]);
         if (spd < 0.1f)
             spd = 0.1f;
-        ctx->camera->fly_speed = spd;
-        console_log(con, "Fly speed set to %.2f", spd);
+        if (roninSetCameraFlySpeed(ctx->engine, spd))
+            console_log(con, "Fly speed set to %.2f", spd);
+        else
+            console_log(con, "ERROR: invalid fly speed");
     }
     // --- fog <0/1> ---
     else if (strcmp(tokens[0], "fog") == 0 && ntokens >= 2)
@@ -708,14 +686,17 @@ void console_execute(Console *con, CommandContext *ctx)
     {
         int w, h;
         if (ntokens != 3 || !parse_dimension(tokens[1], &w) ||
-            !parse_dimension(tokens[2], &h) || render_resolution_pixels(w, h) == 0)
+            !parse_dimension(tokens[2], &h))
         {
             console_log(con, "Usage: resolution <W> <H> (minimum 80x60, within limits)");
         }
+        else if (roninSetRenderResolution(ctx->engine, w, h))
+        {
+            console_log(con, "Resolution: %dx%d", w, h);
+        }
         else
         {
-            ctx->resolution_width = w;
-            ctx->resolution_height = h;
+            console_log(con, "Resolution change to %dx%d failed", w, h);
         }
     } // --- unknown command ---
     else

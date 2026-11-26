@@ -2,10 +2,6 @@
 #define CONSOLE_H
 
 #include <stdbool.h>
-#include "graphics/hud.h"
-#include "core/entity.h"
-#include "core/camera.h"
-#include "graphics/mesh.h"
 #include "ronin.h"
 
 typedef enum
@@ -41,24 +37,33 @@ void console_push_char(Console *con, char c);
 void console_pop_char(Console *con);
 void console_log(Console *con, const char *fmt, ...);
 void console_scroll(Console *con, int delta);
-void console_draw(const Console *con, const Font *font);
+void console_draw(RoninEngine *engine, const Console *con);
+
+// Numeric console slots preserve the demo's existing command syntax.
+#define DEMO_ENTITY_SLOT_LIMIT 128
 
 typedef struct
 {
-    Scene *scene;
-    Camera *camera;
-    const RoninModel *teapot;
-    Mesh *cube_mesh;
+    RoninEntityId id;
+    const char *level_type;
+    float hit_timer;
+} DemoEntity;
+
+typedef struct
+{
     RoninEngine *engine;
-    float *hit_timers;
+    const RoninModel *teapot;
+    const RoninModel *cube;
+    DemoEntity entities[DEMO_ENTITY_SLOT_LIMIT];
+    int entity_slot_count;
     char *current_map_path;
     GameState *state;
-    int *selected_entity;
+    RoninEntityId selected_entity;
     bool *debug_aabb;
-    int resolution_width;
-    int resolution_height;
 } CommandContext;
 
+bool demo_track_entity(CommandContext *ctx, RoninEntityId entity, const char *level_type);
+int demo_get_entity_slot(const CommandContext *ctx, RoninEntityId entity);
 void console_execute(Console *con, CommandContext *ctx);
 
 #endif
