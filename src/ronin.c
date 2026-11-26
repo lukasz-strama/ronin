@@ -12,7 +12,10 @@
 
 struct RoninModel
 {
-    OBJMesh mesh;
+    OBJMesh *object;
+    Mesh geometry;
+    Vec3 vertices[8];
+    Face faces[12];
     struct RoninModel *next;
 };
 
@@ -197,6 +200,16 @@ sdl_failure:
     return NULL;
 }
 
+static void free_model(RoninModel *model)
+{
+    if (model->object)
+    {
+        obj_mesh_free(model->object);
+        free(model->object);
+    }
+    free(model);
+}
+
 void roninDestroyEngine(RoninEngine *engine)
 {
     if (!engine || engine != s_active_engine)
@@ -209,8 +222,7 @@ void roninDestroyEngine(RoninEngine *engine)
     {
         RoninModel *model = engine->models;
         engine->models = model->next;
-        obj_mesh_free(&model->mesh);
-        free(model);
+        free_model(model);
     }
     while (engine->textures)
     {
@@ -335,6 +347,21 @@ bool roninSetRelativeMouseModeEnabled(RoninEngine *engine, bool enabled)
     return false;
 }
 
+static RoninModel *allocate_model(void)
+{
+    RoninModel *model = calloc(1, sizeof(*model));
+    if (!model)
+        LOG_ERROR("Failed to allocate model");
+    return model;
+}
+
+static RoninModel *register_model(RoninEngine *engine, RoninModel *model)
+{
+    model->next = engine->models;
+    engine->models = model;
+    return model;
+}
+
 RoninModel *roninLoadModelFromFile(RoninEngine *engine, const char *path)
 {
     if (!path || !*path)
@@ -343,27 +370,74 @@ RoninModel *roninLoadModelFromFile(RoninEngine *engine, const char *path)
         return NULL;
     }
 
-    RoninModel *model = malloc(sizeof(*model));
+    RoninModel *model = allocate_model();
     if (!model)
+        return NULL;
+    model->object = malloc(sizeof(*model->object));
+    if (!model->object)
     {
-        LOG_ERROR("Failed to allocate model");
+        LOG_ERROR("Failed to allocate OBJ model");
+        free_model(model);
         return NULL;
     }
-    if (obj_load(&model->mesh, path) != 0)
+    if (obj_load(model->object, path) != 0)
     {
-        free(model);
+        free_model(model);
         return NULL;
     }
-    if (model->mesh.face_count == 0)
+    if (model->object->face_count == 0)
     {
         LOG_ERROR("Model has no faces: %s", path);
-        obj_mesh_free(&model->mesh);
-        free(model);
+        free_model(model);
         return NULL;
     }
-    model->next = engine->models;
-    engine->models = model;
-    return model;
+    return register_model(engine, model);
+}
+
+RoninModel *roninCreateCubeModel(RoninEngine *engine, float sideLength)
+{
+    static const Vec2UV face_uvs[36] = {
+        {0,0}, {0,1}, {1,1}, {0,0}, {1,1}, {1,0},
+        {0,0}, {1,1}, {1,0}, {0,0}, {0,1}, {1,1},
+        {0,0}, {1,1}, {1,0}, {0,0}, {0,1}, {1,1},
+        {0,0}, {0,1}, {1,1}, {0,0}, {1,1}, {1,0},
+        {0,0}, {0,1}, {1,1}, {0,0}, {1,1}, {1,0},
+        {0,0}, {0,1}, {1,1}, {0,0}, {1,1}, {1,0}};
+
+    float half = sideLength / 2.0f;
+    if (!(half > 0.0f) || !isfinite(half))
+        return NULL;
+
+    RoninModel *model = allocate_model();
+    if (!model)
+        return NULL;
+    Mesh cube = mesh_cube();
+    for (int i = 0; i < cube.vertex_count; i++)
+        model->vertices[i] = vec3_mul(cube.vertices[i], half);
+    for (int i = 0; i < cube.face_count; i++)
+        model->faces[i] = cube.faces[i];
+    cube.vertices = model->vertices;
+    cube.faces = model->faces;
+    cube.bounds = aabb_from_vertices(cube.vertices, cube.vertex_count);
+    cube.radius *= half;
+    cube.face_uvs = face_uvs;
+    model->geometry = cube;
+    return register_model(engine, model);
+}
+
+RoninModel *roninCreatePlaneModel(RoninEngine *engine, float width, float depth)
+{
+    if (!(width / 2.0f > 0.0f && depth / 2.0f > 0.0f) || !isfinite(width) || !isfinite(depth))
+        return NULL;
+
+    RoninModel *model = allocate_model();
+    if (!model)
+        return NULL;
+    model->geometry = mesh_plane(model->vertices, model->faces, 0, 0, width, depth, 0xFFFFFFFF);
+    static const Vec2UV face_uvs[] = {{0, 0}, {0, 1}, {1, 1}, {0, 0}, {1, 1}, {1, 0}};
+    model->geometry.face_uvs = face_uvs;
+    model->geometry.radius = hypotf(width / 2.0f, depth / 2.0f);
+    return register_model(engine, model);
 }
 
 bool roninUnloadModel(RoninEngine *engine, RoninModel *model)
@@ -377,19 +451,24 @@ bool roninUnloadModel(RoninEngine *engine, RoninModel *model)
     for (int i = 0; i < engine->scene.count; i++)
     {
         const Entity *entity = &engine->scene.entities[i];
-        if (entity->active && entity->type == ENTITY_OBJ_MESH && entity->obj_mesh == &model->mesh)
+        if (entity->active &&
+            (model->object ? entity->type == ENTITY_OBJ_MESH && entity->obj_mesh == model->object
+                           : entity->type == ENTITY_MESH && entity->mesh == &model->geometry))
             return false;
     }
     for (int i = 0; i < engine->scene.count; i++)
     {
         Entity *entity = &engine->scene.entities[i];
-        if (!entity->active && entity->type == ENTITY_OBJ_MESH && entity->obj_mesh == &model->mesh)
+        if (entity->active)
+            continue;
+        if (model->object && entity->type == ENTITY_OBJ_MESH && entity->obj_mesh == model->object)
             entity->obj_mesh = NULL;
+        if (!model->object && entity->type == ENTITY_MESH && entity->mesh == &model->geometry)
+            entity->mesh = NULL;
     }
 
     *link = model->next;
-    obj_mesh_free(&model->mesh);
-    free(model);
+    free_model(model);
     return true;
 }
 
@@ -492,7 +571,8 @@ RoninEntityId roninCreateEntityFromModel(RoninEngine *engine, const RoninModel *
     if (!owned)
         return RONIN_INVALID_ENTITY_ID;
 
-    int index = scene_add_obj(&engine->scene, &owned->mesh, position, scale);
+    int index = owned->object ? scene_add_obj(&engine->scene, owned->object, position, scale)
+                              : scene_add_mesh(&engine->scene, &owned->geometry, position, scale);
     return index < 0 ? RONIN_INVALID_ENTITY_ID : engine->scene.entities[index].id;
 }
 
@@ -694,6 +774,16 @@ bool roninSetEntityTexture(RoninEngine *engine, RoninEntityId entity, const Roni
         return false;
 
     scene_set_texture(&engine->scene, index, &owned->image, textureCoordinateScale);
+    return true;
+}
+
+bool roninSetEntityWorldSpaceTextureEnabled(RoninEngine *engine, RoninEntityId entity, bool enabled)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || engine->scene.entities[index].type != ENTITY_MESH)
+        return false;
+
+    engine->scene.entities[index].world_space_texture = enabled;
     return true;
 }
 

@@ -65,6 +65,11 @@ bool roninSetRelativeMouseModeEnabled(RoninEngine *engine, bool enabled);
 // Handles are engine-owned and valid until unloaded or the engine is destroyed.
 // Unload returns false for foreign handles or resources still referenced by active entities.
 RoninModel *roninLoadModelFromFile(RoninEngine *engine, const char *path);
+// The cube is centered at the origin, with the given side length and per-face UVs.
+// The plane is centered in the XZ plane, faces +Y, and has local UVs.
+// Dimensions must be finite and positive. Both models use the same ownership as OBJ models.
+RoninModel *roninCreateCubeModel(RoninEngine *engine, float sideLength);
+RoninModel *roninCreatePlaneModel(RoninEngine *engine, float width, float depth);
 bool roninUnloadModel(RoninEngine *engine, RoninModel *model);
 RoninTexture *roninLoadTextureFromFile(RoninEngine *engine, const char *path);
 RoninTexture *roninCreateCheckerboardTexture(RoninEngine *engine, int size, int tileSize,
@@ -98,6 +103,8 @@ bool roninSetEntityPickable(RoninEngine *engine, RoninEntityId entity, bool pick
 // NULL clears the override and restores the model materials or untextured mesh.
 bool roninSetEntityTexture(RoninEngine *engine, RoninEntityId entity,
                            const RoninTexture *texture, float textureCoordinateScale);
+// For procedural meshes, choose world XZ projection or the model's own UVs.
+bool roninSetEntityWorldSpaceTextureEnabled(RoninEngine *engine, RoninEntityId entity, bool enabled);
 
 // Camera orientation and vertical field of view are in radians. Pitch is clamped away
 // from the poles. With collision enabled, movement slides along obstacles on the X/Z plane.

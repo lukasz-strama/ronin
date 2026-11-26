@@ -56,6 +56,7 @@ int scene_add_mesh(Scene *scene, Mesh *mesh, Vec3 position, float scale)
     ent->scale = scale;
     ent->texture = NULL;
     ent->uv_scale = 1.0f;
+    ent->world_space_texture = false;
     ent->active = true;
     ent->pickable = true;
     ent->chunked = false;
@@ -80,6 +81,7 @@ int scene_add_obj(Scene *scene, OBJMesh *obj, Vec3 position, float scale)
     ent->scale = scale;
     ent->texture = NULL;
     ent->uv_scale = 1.0f;
+    ent->world_space_texture = false;
     ent->active = true;
     ent->pickable = true;
     ent->chunked = false;
@@ -268,11 +270,12 @@ static void render_mesh_textured(const Entity *ent, Mat4 model, Mat4 vp,
             intensity = 0;
         intensity = 0.3f + intensity * 0.7f;
 
-        // UVs derived from world XZ position
+        // Meshes without explicit UVs use world XZ projection.
+        const Vec2UV *uv = m->face_uvs && !ent->world_space_texture ? m->face_uvs + 3 * (size_t)i : NULL;
         float us = ent->uv_scale;
-        float u0 = wv0.x * us, vt0 = wv0.z * us;
-        float u1 = wv1.x * us, vt1 = wv1.z * us;
-        float u2 = wv2.x * us, vt2 = wv2.z * us;
+        float u0 = (uv ? uv[0].u : wv0.x) * us, vt0 = (uv ? uv[0].v : wv0.z) * us;
+        float u1 = (uv ? uv[1].u : wv1.x) * us, vt1 = (uv ? uv[1].v : wv1.z) * us;
+        float u2 = (uv ? uv[2].u : wv2.x) * us, vt2 = (uv ? uv[2].v : wv2.z) * us;
 
         Vec4 t0 = mat4_mul_vec4(vp, vec4_from_vec3(wv0, 1.0f));
         Vec4 t1 = mat4_mul_vec4(vp, vec4_from_vec3(wv1, 1.0f));

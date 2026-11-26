@@ -39,6 +39,7 @@ typedef struct
     float scale;
     Texture *texture;
     float uv_scale;
+    bool world_space_texture;
     bool active;
     bool pickable;
     bool chunked; // Rendered via chunk grid, skipped by scene_render

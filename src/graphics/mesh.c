@@ -97,24 +97,15 @@ Mesh mesh_cube_at(Vec3 position, float scale)
 static Vec3 floor_tile_verts[MAX_FLOOR_TILES][4];
 static Face floor_tile_faces[MAX_FLOOR_TILES][2];
 
-Mesh mesh_floor_tile(float x, float z, float size, uint32_t color)
+Mesh mesh_plane(Vec3 verts[4], Face faces[2], float x, float z,
+                float width, float depth, uint32_t color)
 {
-    static int tile_idx = 0;
-    if (tile_idx >= MAX_FLOOR_TILES)
-    {
-        LOG_ERROR("Max floor tiles reached");
-        tile_idx = 0;
-    }
-
-    int idx = tile_idx++;
-    Vec3 *verts = floor_tile_verts[idx];
-    Face *faces = floor_tile_faces[idx];
-
-    float half = size / 2.0f;
-    verts[0] = (Vec3){x - half, 0.0f, z - half};
-    verts[1] = (Vec3){x - half, 0.0f, z + half};
-    verts[2] = (Vec3){x + half, 0.0f, z + half};
-    verts[3] = (Vec3){x + half, 0.0f, z - half};
+    float half_width = width / 2.0f;
+    float half_depth = depth / 2.0f;
+    verts[0] = (Vec3){x - half_width, 0.0f, z - half_depth};
+    verts[1] = (Vec3){x - half_width, 0.0f, z + half_depth};
+    verts[2] = (Vec3){x + half_width, 0.0f, z + half_depth};
+    verts[3] = (Vec3){x + half_width, 0.0f, z - half_depth};
 
     // Two triangles for quad (facing up: +Y)
     faces[0] = (Face){0, 1, 2, color};
@@ -128,6 +119,22 @@ Mesh mesh_floor_tile(float x, float z, float size, uint32_t color)
         .bounds = aabb_from_vertices(verts, 4),
         .radius = bounding_radius_from_vertices(verts, 4)};
     return m;
+}
+
+Mesh mesh_floor_tile(float x, float z, float size, uint32_t color)
+{
+    static int tile_idx = 0;
+    if (tile_idx >= MAX_FLOOR_TILES)
+    {
+        LOG_ERROR("Max floor tiles reached");
+        tile_idx = 0;
+    }
+
+    int idx = tile_idx++;
+    Vec3 *verts = floor_tile_verts[idx];
+    Face *faces = floor_tile_faces[idx];
+
+    return mesh_plane(verts, faces, x, z, size, size, color);
 }
 
 int mesh_generate_floor(Mesh *tiles)

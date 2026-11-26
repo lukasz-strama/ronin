@@ -23,6 +23,7 @@ typedef struct
     int face_count;
     AABB bounds;
     float radius;
+    const Vec2UV *face_uvs; // Optional: three coordinates per face, in index order.
 } Mesh;
 
 // Arena constants
@@ -39,6 +40,8 @@ Mesh mesh_cube(void);
 Mesh mesh_cube_at(Vec3 position, float scale);
 
 // Floor mesh generation
+Mesh mesh_plane(Vec3 vertices[4], Face faces[2], float x, float z,
+                float width, float depth, uint32_t color);
 Mesh mesh_floor_tile(float x, float z, float size, uint32_t color);
 int mesh_generate_floor(Mesh *tiles);
 
