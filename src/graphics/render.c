@@ -430,51 +430,79 @@ void render_fill_triangle_z(
     }
 }
 
-// --- SIMD Implementation ---
 #ifdef USE_SIMD
 #include <immintrin.h>
 
-static void render_fill_triangle_simd(
-    int x0, int y0, float z0, float u0, float v0, float w0_clip,
-    int x1, int y1, float z1, float u1, float v1, float w1_clip,
-    int x2, int y2, float z2, float u2, float v2, float w2_clip,
-    const Texture *tex, float light_intensity)
+static __m128 edge_lanes(int ax, int ay, int bx, int by, int x, int y)
 {
-    int min_x = min3(x0, x1, x2);
-    int max_x = max3(x0, x1, x2);
-    int min_y = min3(y0, y1, y2);
-    int max_y = max3(y0, y1, y2);
+    // Compute each edge in integer arithmetic before converting to float,
+    // so coverage does not depend on the start of the clipped span.
+    return _mm_set_ps(edge_func(ax, ay, bx, by, x + 3, y),
+                      edge_func(ax, ay, bx, by, x + 2, y),
+                      edge_func(ax, ay, bx, by, x + 1, y),
+                      edge_func(ax, ay, bx, by, x, y));
+}
+#endif
 
-    if (min_x < 0)
-        min_x = 0;
-    if (min_y < 0)
-        min_y = 0;
-    if (max_x >= RENDER_WIDTH)
-        max_x = RENDER_WIDTH - 1;
-    if (max_y >= RENDER_HEIGHT)
-        max_y = RENDER_HEIGHT - 1;
+// SIMD Flag (run-time toggle)
+static bool g_simd_enabled = false;
 
-    float area = edge_func(x0, y0, x1, y1, x2, y2);
+void render_set_simd(bool enabled)
+{
+    g_simd_enabled = enabled;
+    LOG_INFO("SIMD Rasterizer: %s", enabled ? "ON" : "OFF");
+}
+
+static uint32_t shade_texel(const RenderCmd *cmd, float u, float v, float w)
+{
+    uint32_t color = texture_sample(cmd->tex, u, v);
+    uint8_t r = (uint8_t)(((color >> 16) & 0xFF) * cmd->light);
+    uint8_t g = (uint8_t)(((color >> 8) & 0xFF) * cmd->light);
+    uint8_t b = (uint8_t)((color & 0xFF) * cmd->light);
+    return apply_fog(0xFF000000 | (r << 16) | (g << 8) | b, w);
+}
+
+static void draw_textured(const RenderCmd *cmd,
+                          int tx, int ty, int tw, int th)
+{
+    int min_x = min3(cmd->x0, cmd->x1, cmd->x2);
+    int max_x = max3(cmd->x0, cmd->x1, cmd->x2);
+    int min_y = min3(cmd->y0, cmd->y1, cmd->y2);
+    int max_y = max3(cmd->y0, cmd->y1, cmd->y2);
+
+    if (min_x < tx)
+        min_x = tx;
+    if (min_y < ty)
+        min_y = ty;
+    if (max_x > tx + tw - 1)
+        max_x = tx + tw - 1;
+    if (max_y > ty + th - 1)
+        max_y = ty + th - 1;
+
+    if (min_x > max_x || min_y > max_y)
+        return;
+
+    float area = edge_func(cmd->x0, cmd->y0, cmd->x1, cmd->y1, cmd->x2, cmd->y2);
     if (area == 0)
         return;
-    float inv_area = 1.0f / area;
 
-    float inv_w0 = 1.0f / w0_clip;
-    float inv_w1 = 1.0f / w1_clip;
-    float inv_w2 = 1.0f / w2_clip;
+    float inv_w0 = 1.0f / cmd->w0;
+    float inv_w1 = 1.0f / cmd->w1;
+    float inv_w2 = 1.0f / cmd->w2;
 
-    float u0_over_w = u0 * inv_w0;
-    float v0_over_w = v0 * inv_w0;
-    float u1_over_w = u1 * inv_w1;
-    float v1_over_w = v1 * inv_w1;
-    float u2_over_w = u2 * inv_w2;
-    float v2_over_w = v2 * inv_w2;
+    float u0_over_w = cmd->u0 * inv_w0;
+    float v0_over_w = cmd->v0 * inv_w0;
+    float u1_over_w = cmd->u1 * inv_w1;
+    float v1_over_w = cmd->v1 * inv_w1;
+    float u2_over_w = cmd->u2 * inv_w2;
+    float v2_over_w = cmd->v2 * inv_w2;
 
-    __m128 v_inv_area = _mm_set1_ps(inv_area);
+#ifdef USE_SIMD
+    __m128 v_area = _mm_set1_ps(area);
 
-    __m128 v_z0 = _mm_set1_ps(z0);
-    __m128 v_z1 = _mm_set1_ps(z1);
-    __m128 v_z2 = _mm_set1_ps(z2);
+    __m128 v_z0 = _mm_set1_ps(cmd->z0);
+    __m128 v_z1 = _mm_set1_ps(cmd->z1);
+    __m128 v_z2 = _mm_set1_ps(cmd->z2);
 
     __m128 v_u0w = _mm_set1_ps(u0_over_w);
     __m128 v_u1w = _mm_set1_ps(u1_over_w);
@@ -489,106 +517,94 @@ static void render_fill_triangle_simd(
     __m128 v_inv_w2 = _mm_set1_ps(inv_w2);
 
     __m128 v_zeros = _mm_setzero_ps();
-    __m128 v_inc_x = _mm_set_ps(3.0f, 2.0f, 1.0f, 0.0f);
+#endif
 
     for (int y = min_y; y <= max_y; y++)
     {
-        float row_bary0 = edge_func(x1, y1, x2, y2, min_x, y);
-        float row_bary1 = edge_func(x2, y2, x0, y0, min_x, y);
-        float row_bary2 = edge_func(x0, y0, x1, y1, min_x, y);
-
         int x = min_x;
-        for (; x <= max_x - 3; x += 4)
+#ifdef USE_SIMD
+        if (g_simd_enabled)
         {
-            __m128 v_bary0 = _mm_add_ps(_mm_set1_ps(row_bary0), _mm_mul_ps(v_inc_x, _mm_set1_ps(y2 - y1)));
-            __m128 v_bary1 = _mm_add_ps(_mm_set1_ps(row_bary1), _mm_mul_ps(v_inc_x, _mm_set1_ps(y0 - y2)));
-            __m128 v_bary2 = _mm_add_ps(_mm_set1_ps(row_bary2), _mm_mul_ps(v_inc_x, _mm_set1_ps(y1 - y0)));
-
-            row_bary0 += 4.0f * (y2 - y1);
-            row_bary1 += 4.0f * (y0 - y2);
-            row_bary2 += 4.0f * (y1 - y0);
-
-            __m128 mask0 = _mm_cmpge_ps(v_bary0, v_zeros);
-            __m128 mask1 = _mm_cmpge_ps(v_bary1, v_zeros);
-            __m128 mask2 = _mm_cmpge_ps(v_bary2, v_zeros);
-
-            __m128 mask_pos = _mm_and_ps(_mm_and_ps(mask0, mask1), mask2);
-
-            __m128 mask0_neg = _mm_cmple_ps(v_bary0, v_zeros);
-            __m128 mask1_neg = _mm_cmple_ps(v_bary1, v_zeros);
-            __m128 mask2_neg = _mm_cmple_ps(v_bary2, v_zeros);
-            __m128 mask_neg = _mm_and_ps(_mm_and_ps(mask0_neg, mask1_neg), mask2_neg);
-
-            __m128 mask = _mm_or_ps(mask_pos, mask_neg);
-
-            int mask_bits = _mm_movemask_ps(mask);
-            if (mask_bits == 0)
-                continue;
-
-            v_bary0 = _mm_mul_ps(v_bary0, v_inv_area);
-            v_bary1 = _mm_mul_ps(v_bary1, v_inv_area);
-            v_bary2 = _mm_mul_ps(v_bary2, v_inv_area);
-
-            // Z = b0*z0 + b1*z1 + b2*z2
-            __m128 v_z = _mm_add_ps(
-                _mm_add_ps(_mm_mul_ps(v_bary0, v_z0), _mm_mul_ps(v_bary1, v_z1)),
-                _mm_mul_ps(v_bary2, v_z2));
-
-            int idx = y * RENDER_WIDTH + x;
-            __m128 v_zbuf = _mm_loadu_ps(&g_zbuffer[idx]);
-            __m128 z_mask = _mm_cmplt_ps(v_z, v_zbuf);
-
-            mask = _mm_and_ps(mask, z_mask);
-            mask_bits = _mm_movemask_ps(mask);
-            if (mask_bits == 0)
-                continue;
-
-            __m128 v_interp_inv_w = _mm_add_ps(
-                _mm_add_ps(_mm_mul_ps(v_bary0, v_inv_w0), _mm_mul_ps(v_bary1, v_inv_w1)),
-                _mm_mul_ps(v_bary2, v_inv_w2));
-
-            __m128 v_interp_u = _mm_add_ps(
-                _mm_add_ps(_mm_mul_ps(v_bary0, v_u0w), _mm_mul_ps(v_bary1, v_u1w)),
-                _mm_mul_ps(v_bary2, v_u2w));
-
-            __m128 v_interp_v = _mm_add_ps(
-                _mm_add_ps(_mm_mul_ps(v_bary0, v_v0w), _mm_mul_ps(v_bary1, v_v1w)),
-                _mm_mul_ps(v_bary2, v_v2w));
-
-            __m128 v_u = _mm_div_ps(v_interp_u, v_interp_inv_w);
-            __m128 v_v = _mm_div_ps(v_interp_v, v_interp_inv_w);
-            __m128 v_w = _mm_rcp_ps(v_interp_inv_w);
-
-            float zs[4], us[4], vs[4], ws[4];
-            _mm_storeu_ps(zs, v_z);
-            _mm_storeu_ps(us, v_u);
-            _mm_storeu_ps(vs, v_v);
-            _mm_storeu_ps(ws, v_w);
-
-            for (int i = 0; i < 4; i++)
+            // Full vectors stay inside the clipped span. The scalar loop handles its tail.
+            for (; x <= max_x - 3; x += 4)
             {
-                if ((mask_bits >> i) & 1)
+                __m128 v_bary0 = edge_lanes(cmd->x1, cmd->y1, cmd->x2, cmd->y2, x, y);
+                __m128 v_bary1 = edge_lanes(cmd->x2, cmd->y2, cmd->x0, cmd->y0, x, y);
+                __m128 v_bary2 = edge_lanes(cmd->x0, cmd->y0, cmd->x1, cmd->y1, x, y);
+
+                __m128 mask0 = _mm_cmpge_ps(v_bary0, v_zeros);
+                __m128 mask1 = _mm_cmpge_ps(v_bary1, v_zeros);
+                __m128 mask2 = _mm_cmpge_ps(v_bary2, v_zeros);
+
+                __m128 mask_pos = _mm_and_ps(_mm_and_ps(mask0, mask1), mask2);
+
+                __m128 mask0_neg = _mm_cmple_ps(v_bary0, v_zeros);
+                __m128 mask1_neg = _mm_cmple_ps(v_bary1, v_zeros);
+                __m128 mask2_neg = _mm_cmple_ps(v_bary2, v_zeros);
+                __m128 mask_neg = _mm_and_ps(_mm_and_ps(mask0_neg, mask1_neg), mask2_neg);
+
+                __m128 mask = _mm_or_ps(mask_pos, mask_neg);
+
+                int mask_bits = _mm_movemask_ps(mask);
+                if (mask_bits == 0)
+                    continue;
+
+                v_bary0 = _mm_div_ps(v_bary0, v_area);
+                v_bary1 = _mm_div_ps(v_bary1, v_area);
+                v_bary2 = _mm_div_ps(v_bary2, v_area);
+
+                // Z = b0*z0 + b1*z1 + b2*z2
+                __m128 v_z = _mm_add_ps(
+                    _mm_add_ps(_mm_mul_ps(v_bary0, v_z0), _mm_mul_ps(v_bary1, v_z1)),
+                    _mm_mul_ps(v_bary2, v_z2));
+
+                int idx = y * RENDER_WIDTH + x;
+                __m128 v_zbuf = _mm_loadu_ps(&g_zbuffer[idx]);
+                __m128 z_mask = _mm_cmplt_ps(v_z, v_zbuf);
+
+                mask = _mm_and_ps(mask, z_mask);
+                mask_bits = _mm_movemask_ps(mask);
+                if (mask_bits == 0)
+                    continue;
+
+                __m128 v_interp_inv_w = _mm_add_ps(
+                    _mm_add_ps(_mm_mul_ps(v_bary0, v_inv_w0), _mm_mul_ps(v_bary1, v_inv_w1)),
+                    _mm_mul_ps(v_bary2, v_inv_w2));
+
+                __m128 v_interp_u = _mm_add_ps(
+                    _mm_add_ps(_mm_mul_ps(v_bary0, v_u0w), _mm_mul_ps(v_bary1, v_u1w)),
+                    _mm_mul_ps(v_bary2, v_u2w));
+
+                __m128 v_interp_v = _mm_add_ps(
+                    _mm_add_ps(_mm_mul_ps(v_bary0, v_v0w), _mm_mul_ps(v_bary1, v_v1w)),
+                    _mm_mul_ps(v_bary2, v_v2w));
+
+                __m128 v_u = _mm_div_ps(v_interp_u, v_interp_inv_w);
+                __m128 v_v = _mm_div_ps(v_interp_v, v_interp_inv_w);
+                __m128 v_w = _mm_div_ps(_mm_set1_ps(1.0f), v_interp_inv_w);
+
+                float zs[4], us[4], vs[4], ws[4];
+                _mm_storeu_ps(zs, v_z);
+                _mm_storeu_ps(us, v_u);
+                _mm_storeu_ps(vs, v_v);
+                _mm_storeu_ps(ws, v_w);
+
+                for (int i = 0; i < 4; i++)
                 {
-                    uint32_t tex_color = texture_sample(tex, us[i], vs[i]);
-
-                    uint8_t r = (uint8_t)(((tex_color >> 16) & 0xFF) * light_intensity);
-                    uint8_t g = (uint8_t)(((tex_color >> 8) & 0xFF) * light_intensity);
-                    uint8_t b = (uint8_t)((tex_color & 0xFF) * light_intensity);
-
-                    uint32_t lit_color = 0xFF000000 | (r << 16) | (g << 8) | b;
-                    uint32_t final_color = apply_fog(lit_color, ws[i]);
-
-                    g_zbuffer[idx + i] = zs[i];
-                    g_framebuffer[idx + i] = final_color;
+                    if ((mask_bits >> i) & 1)
+                    {
+                        g_zbuffer[idx + i] = zs[i];
+                        g_framebuffer[idx + i] = shade_texel(cmd, us[i], vs[i], ws[i]);
+                    }
                 }
             }
         }
-
+#endif
         for (; x <= max_x; x++)
         {
-            float bary0 = edge_func(x1, y1, x2, y2, x, y);
-            float bary1 = edge_func(x2, y2, x0, y0, x, y);
-            float bary2 = edge_func(x0, y0, x1, y1, x, y);
+            float bary0 = edge_func(cmd->x1, cmd->y1, cmd->x2, cmd->y2, x, y);
+            float bary1 = edge_func(cmd->x2, cmd->y2, cmd->x0, cmd->y0, x, y);
+            float bary2 = edge_func(cmd->x0, cmd->y0, cmd->x1, cmd->y1, x, y);
 
             if ((bary0 >= 0 && bary1 >= 0 && bary2 >= 0) ||
                 (bary0 <= 0 && bary1 <= 0 && bary2 <= 0))
@@ -597,7 +613,7 @@ static void render_fill_triangle_simd(
                 bary1 /= area;
                 bary2 /= area;
 
-                float z = bary0 * z0 + bary1 * z1 + bary2 * z2;
+                float z = bary0 * cmd->z0 + bary1 * cmd->z1 + bary2 * cmd->z2;
                 int idx = y * RENDER_WIDTH + x;
                 if (z >= g_zbuffer[idx])
                     continue;
@@ -608,29 +624,12 @@ static void render_fill_triangle_simd(
                 float u = interp_u_over_w / interp_inv_w;
                 float v = interp_v_over_w / interp_inv_w;
 
-                uint32_t tex_color = texture_sample(tex, u, v);
-                uint8_t r = (uint8_t)(((tex_color >> 16) & 0xFF) * light_intensity);
-                uint8_t g = (uint8_t)(((tex_color >> 8) & 0xFF) * light_intensity);
-                uint8_t b = (uint8_t)((tex_color & 0xFF) * light_intensity);
-                uint32_t lit_color = 0xFF000000 | (r << 16) | (g << 8) | b;
                 float w = 1.0f / interp_inv_w;
-                uint32_t final_color = apply_fog(lit_color, w);
-
                 g_zbuffer[idx] = z;
-                g_framebuffer[idx] = final_color;
+                g_framebuffer[idx] = shade_texel(cmd, u, v, w);
             }
         }
     }
-}
-#endif // USE_SIMD
-
-// SIMD Flag (run-time toggle)
-static bool g_simd_enabled = false;
-
-void render_set_simd(bool enabled)
-{
-    g_simd_enabled = enabled;
-    LOG_INFO("SIMD Rasterizer: %s", enabled ? "ON" : "OFF");
 }
 
 void render_fill_triangle_textured(
@@ -639,103 +638,15 @@ void render_fill_triangle_textured(
     int x2, int y2, float z2, float u2, float v2, float w2_clip,
     const Texture *tex, float light_intensity)
 {
+    RenderCmd cmd = {
+        .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2,
+        .z0 = z0, .z1 = z1, .z2 = z2, .w0 = w0_clip, .w1 = w1_clip, .w2 = w2_clip,
+        .u0 = u0, .v0 = v0, .u1 = u1, .v1 = v1, .u2 = u2, .v2 = v2,
+        .tex = tex, .light = light_intensity, .textured = true};
     if (g_threaded && threadpool_is_active())
-    {
-        submit_command(&(RenderCmd){
-            .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2,
-            .z0 = z0, .z1 = z1, .z2 = z2, .w0 = w0_clip, .w1 = w1_clip, .w2 = w2_clip,
-            .u0 = u0, .v0 = v0, .u1 = u1, .v1 = v1, .u2 = u2, .v2 = v2,
-            .tex = tex, .light = light_intensity, .textured = true});
-        return;
-    }
-
-#ifdef USE_SIMD
-    if (g_simd_enabled)
-    {
-        render_fill_triangle_simd(x0, y0, z0, u0, v0, w0_clip,
-                                  x1, y1, z1, u1, v1, w1_clip,
-                                  x2, y2, z2, u2, v2, w2_clip,
-                                  tex, light_intensity);
-        return;
-    }
-#endif
-
-    int min_x = min3(x0, x1, x2);
-    int max_x = max3(x0, x1, x2);
-
-    int min_y = min3(y0, y1, y2);
-    int max_y = max3(y0, y1, y2);
-
-    if (min_x < 0)
-        min_x = 0;
-    if (min_y < 0)
-        min_y = 0;
-    if (max_x >= RENDER_WIDTH)
-        max_x = RENDER_WIDTH - 1;
-    if (max_y >= RENDER_HEIGHT)
-        max_y = RENDER_HEIGHT - 1;
-
-    float area = edge_func(x0, y0, x1, y1, x2, y2);
-    if (area == 0)
-        return;
-
-    // Pre-compute 1/w for perspective correction
-    float inv_w0 = 1.0f / w0_clip;
-    float inv_w1 = 1.0f / w1_clip;
-    float inv_w2 = 1.0f / w2_clip;
-
-    // Pre-compute u/w and v/w for perspective-correct interpolation
-    float u0_over_w = u0 * inv_w0;
-    float v0_over_w = v0 * inv_w0;
-    float u1_over_w = u1 * inv_w1;
-    float v1_over_w = v1 * inv_w1;
-    float u2_over_w = u2 * inv_w2;
-    float v2_over_w = v2 * inv_w2;
-
-    for (int y = min_y; y <= max_y; y++)
-    {
-        for (int x = min_x; x <= max_x; x++)
-        {
-            float bary0 = edge_func(x1, y1, x2, y2, x, y);
-            float bary1 = edge_func(x2, y2, x0, y0, x, y);
-            float bary2 = edge_func(x0, y0, x1, y1, x, y);
-
-            if ((bary0 >= 0 && bary1 >= 0 && bary2 >= 0) ||
-                (bary0 <= 0 && bary1 <= 0 && bary2 <= 0))
-            {
-                bary0 /= area;
-                bary1 /= area;
-                bary2 /= area;
-
-                // Early Z-rejection
-                float z = bary0 * z0 + bary1 * z1 + bary2 * z2;
-                int idx = y * RENDER_WIDTH + x;
-                if (z >= g_zbuffer[idx])
-                    continue;
-
-                float interp_inv_w = bary0 * inv_w0 + bary1 * inv_w1 + bary2 * inv_w2;
-                float interp_u_over_w = bary0 * u0_over_w + bary1 * u1_over_w + bary2 * u2_over_w;
-                float interp_v_over_w = bary0 * v0_over_w + bary1 * v1_over_w + bary2 * v2_over_w;
-                float u = interp_u_over_w / interp_inv_w;
-                float v = interp_v_over_w / interp_inv_w;
-
-                uint32_t tex_color = texture_sample(tex, u, v);
-
-                uint8_t r = (uint8_t)(((tex_color >> 16) & 0xFF) * light_intensity);
-                uint8_t g = (uint8_t)(((tex_color >> 8) & 0xFF) * light_intensity);
-                uint8_t b = (uint8_t)((tex_color & 0xFF) * light_intensity);
-
-                uint32_t lit_color = 0xFF000000 | (r << 16) | (g << 8) | b;
-
-                // Fog
-                float w = 1.0f / interp_inv_w;
-                uint32_t final_color = apply_fog(lit_color, w);
-
-                g_zbuffer[idx] = z;
-                g_framebuffer[idx] = final_color;
-            }
-        }
-    }
+        submit_command(&cmd);
+    else
+        draw_textured(&cmd, 0, 0, RENDER_WIDTH, RENDER_HEIGHT);
 }
 
 ProjectedVertex render_project_vertex(Vec4 v)
@@ -921,87 +832,10 @@ static void tile_fill_z(const RenderCmd *cmd,
     }
 }
 
-static void tile_fill_textured(const RenderCmd *cmd,
-                               int tx, int ty, int tw, int th)
-{
-    int min_x = min3(cmd->x0, cmd->x1, cmd->x2);
-    int max_x = max3(cmd->x0, cmd->x1, cmd->x2);
-    int min_y = min3(cmd->y0, cmd->y1, cmd->y2);
-    int max_y = max3(cmd->y0, cmd->y1, cmd->y2);
-
-    if (min_x < tx)
-        min_x = tx;
-    if (min_y < ty)
-        min_y = ty;
-    if (max_x > tx + tw - 1)
-        max_x = tx + tw - 1;
-    if (max_y > ty + th - 1)
-        max_y = ty + th - 1;
-
-    if (min_x > max_x || min_y > max_y)
-        return;
-
-    float area = edge_func(cmd->x0, cmd->y0, cmd->x1, cmd->y1, cmd->x2, cmd->y2);
-    if (area == 0)
-        return;
-
-    float inv_w0 = 1.0f / cmd->w0;
-    float inv_w1 = 1.0f / cmd->w1;
-    float inv_w2 = 1.0f / cmd->w2;
-
-    float u0_over_w = cmd->u0 * inv_w0;
-    float v0_over_w = cmd->v0 * inv_w0;
-    float u1_over_w = cmd->u1 * inv_w1;
-    float v1_over_w = cmd->v1 * inv_w1;
-    float u2_over_w = cmd->u2 * inv_w2;
-    float v2_over_w = cmd->v2 * inv_w2;
-
-    for (int y = min_y; y <= max_y; y++)
-    {
-        for (int x = min_x; x <= max_x; x++)
-        {
-            float bary0 = edge_func(cmd->x1, cmd->y1, cmd->x2, cmd->y2, x, y);
-            float bary1 = edge_func(cmd->x2, cmd->y2, cmd->x0, cmd->y0, x, y);
-            float bary2 = edge_func(cmd->x0, cmd->y0, cmd->x1, cmd->y1, x, y);
-
-            if ((bary0 >= 0 && bary1 >= 0 && bary2 >= 0) ||
-                (bary0 <= 0 && bary1 <= 0 && bary2 <= 0))
-            {
-                bary0 /= area;
-                bary1 /= area;
-                bary2 /= area;
-
-                float z = bary0 * cmd->z0 + bary1 * cmd->z1 + bary2 * cmd->z2;
-                int idx = y * RENDER_WIDTH + x;
-                if (z >= g_zbuffer[idx])
-                    continue;
-
-                float interp_inv_w = bary0 * inv_w0 + bary1 * inv_w1 + bary2 * inv_w2;
-                float interp_u_over_w = bary0 * u0_over_w + bary1 * u1_over_w + bary2 * u2_over_w;
-                float interp_v_over_w = bary0 * v0_over_w + bary1 * v1_over_w + bary2 * v2_over_w;
-                float u = interp_u_over_w / interp_inv_w;
-                float v = interp_v_over_w / interp_inv_w;
-
-                uint32_t tex_color = texture_sample(cmd->tex, u, v);
-                uint8_t r = (uint8_t)(((tex_color >> 16) & 0xFF) * cmd->light);
-                uint8_t g = (uint8_t)(((tex_color >> 8) & 0xFF) * cmd->light);
-                uint8_t b = (uint8_t)((tex_color & 0xFF) * cmd->light);
-                uint32_t lit_color = 0xFF000000 | (r << 16) | (g << 8) | b;
-
-                float w = 1.0f / interp_inv_w;
-                uint32_t final_color = apply_fog(lit_color, w);
-
-                g_zbuffer[idx] = z;
-                g_framebuffer[idx] = final_color;
-            }
-        }
-    }
-}
-
 static void draw_command(const RenderCmd *cmd, int x, int y, int w, int h)
 {
     if (cmd->textured)
-        tile_fill_textured(cmd, x, y, w, h);
+        draw_textured(cmd, x, y, w, h);
     else
         tile_fill_z(cmd, x, y, w, h);
 }
