@@ -5,7 +5,6 @@
 #include "graphics/hud.h"
 #include "core/entity.h"
 #include "core/camera.h"
-#include "core/obj_loader.h"
 #include "graphics/mesh.h"
 #include "ronin.h"
 
@@ -48,17 +47,14 @@ typedef struct
 {
     Scene *scene;
     Camera *camera;
-    OBJMesh *teapot;
+    const RoninModel *teapot;
     Mesh *cube_mesh;
     RoninEngine *engine;
     float *hit_timers;
     char *current_map_path;
-    bool *running;
-    Console *console;
     GameState *state;
     int *selected_entity;
     bool *debug_aabb;
-    struct SDL_Renderer *renderer;
     int resolution_width;
     int resolution_height;
 } CommandContext;

@@ -3,7 +3,6 @@
 #include "core/log.h"
 #include "core/threads.h"
 #include "graphics/render.h"
-#include <SDL2/SDL.h>
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -179,20 +178,25 @@ static int load_demo_map(const char *path, CommandContext *ctx)
     memset(ctx->hit_timers, 0, MAX_ENTITIES * sizeof(*ctx->hit_timers));
     *ctx->selected_entity = -1;
     ctx->camera->collider_count = 0;
-    ctx->camera->fly_mode = false;
-    ctx->camera->position = (Vec3){0, 2, -5};
-    ctx->camera->yaw = 0;
-    ctx->camera->pitch = 0;
-    camera_update_vectors(ctx->camera);
+    roninSetCameraCollisionEnabled(ctx->engine, true);
+    roninSetCameraPosition(ctx->engine, (Vec3){0, 2, -5});
+    roninSetCameraOrientation(ctx->engine, 0, 0);
     snprintf(ctx->current_map_path, LEVEL_MESH_PATH_MAX, "%s", path);
     return 0;
+}
+
+static void register_demo_entity(CommandContext *ctx, RoninEntityId entity)
+{
+    AABB bounds;
+    roninSetEntityRotationSpeed(ctx->engine, entity, (Vec3){0, 0.8f, 0});
+    if (roninGetEntityBounds(ctx->engine, entity, &bounds))
+        camera_add_collider(ctx->camera, bounds);
 }
 
 static int load_demo_level(const char *path, CommandContext *ctx)
 {
     Scene *scene = ctx->scene;
     Camera *camera = ctx->camera;
-    OBJMesh *teapot = ctx->teapot;
     Mesh *cube_mesh = ctx->cube_mesh;
     LevelData data;
     if (level_parse(path, &data) != 0)
@@ -221,22 +225,16 @@ static int load_demo_level(const char *path, CommandContext *ctx)
 
         if (strcmp(def->type, "player_start") == 0)
         {
-            camera->position = pos;
-            camera->yaw = def->rot_y * (3.14159265f / 180.0f);
-            camera_update_vectors(camera);
+            roninSetCameraPosition(ctx->engine, pos);
+            roninSetCameraOrientation(ctx->engine, def->rot_y * (3.14159265f / 180.0f),
+                                      camera->pitch);
             LOG_INFO("Player start at (%.1f, %.1f, %.1f)", pos.x, pos.y, pos.z);
         }
         else if (strcmp(def->type, "teapot") == 0)
         {
-            if (teapot)
-            {
-                int idx = scene_add_obj(scene, teapot, pos, 0.4f);
-                if (idx >= 0)
-                {
-                    scene_set_rotation_speed(scene, idx, (Vec3){0, 0.8f, 0});
-                    camera_add_collider(camera, entity_get_world_aabb(&scene->entities[idx]));
-                }
-            }
+            RoninEntityId entity = roninCreateEntityFromModel(ctx->engine, ctx->teapot, pos, 0.4f);
+            if (entity)
+                register_demo_entity(ctx, entity);
         }
         else if (strcmp(def->type, "cube") == 0)
         {
@@ -244,10 +242,7 @@ static int load_demo_level(const char *path, CommandContext *ctx)
             {
                 int idx = scene_add_mesh(scene, cube_mesh, pos, 1.0f);
                 if (idx >= 0)
-                {
-                    scene_set_rotation_speed(scene, idx, (Vec3){0, 0.8f, 0});
-                    camera_add_collider(camera, entity_get_world_aabb(&scene->entities[idx]));
-                }
+                    register_demo_entity(ctx, scene->entities[idx].id);
             }
         }
         else if (strcmp(def->type, "light_point") == 0)
@@ -405,7 +400,7 @@ void console_execute(Console *con, CommandContext *ctx)
     // --- quit ---
     else if (strcmp(tokens[0], "quit") == 0 || strcmp(tokens[0], "exit") == 0)
     {
-        *ctx->running = false;
+        roninRequestWindowClose(ctx->engine);
     }
     // --- resume ---
     else if (strcmp(tokens[0], "resume") == 0 || strcmp(tokens[0], "close") == 0)
@@ -417,16 +412,14 @@ void console_execute(Console *con, CommandContext *ctx)
              strcmp(tokens[1], "teapot") == 0)
     {
         // Spawn at camera position + 5 units forward, at camera height
-        Vec3 spawn_pos = vec3_add(ctx->camera->position,
-                                  vec3_mul(ctx->camera->direction, 5.0f));
+        Vec3 spawn_pos = vec3_add(roninGetCameraPosition(ctx->engine),
+                                  vec3_mul(roninGetCameraForwardDirection(ctx->engine), 5.0f));
         spawn_pos.y -= 1.0f;
 
-        int idx = scene_add_obj(ctx->scene, ctx->teapot, spawn_pos, 0.4f);
-        if (idx >= 0)
+        RoninEntityId entity = roninCreateEntityFromModel(ctx->engine, ctx->teapot, spawn_pos, 0.4f);
+        if (entity)
         {
-            scene_set_rotation_speed(ctx->scene, idx, (Vec3){0, 0.8f, 0});
-            camera_add_collider(ctx->camera,
-                                entity_get_world_aabb(&ctx->scene->entities[idx]));
+            register_demo_entity(ctx, entity);
             console_log(con, "Spawned teapot at (%.1f, %.1f, %.1f)",
                         spawn_pos.x, spawn_pos.y, spawn_pos.z);
         }
@@ -597,7 +590,12 @@ void console_execute(Console *con, CommandContext *ctx)
             float x = (float)atof(tokens[2]);
             float y = (float)atof(tokens[3]);
             float z = ntokens >= 5 ? (float)atof(tokens[4]) : 0.0f;
-            ctx->scene->entities[ent_idx].position = (Vec3){x, y, z};
+            if (!roninSetEntityPosition(ctx->engine, ctx->scene->entities[ent_idx].id, (Vec3){x, y, z}))
+            {
+                console_log(con, "ERROR: invalid entity position");
+                console_clear_input(con);
+                return;
+            }
             console_log(con, "Entity %d -> (%.1f, %.1f, %.1f)", ent_idx, x, y, z);
         }
         else
@@ -608,7 +606,7 @@ void console_execute(Console *con, CommandContext *ctx)
     // --- fly ---
     else if (strcmp(tokens[0], "fly") == 0)
     {
-        ctx->camera->fly_mode = !ctx->camera->fly_mode;
+        roninSetCameraCollisionEnabled(ctx->engine, ctx->camera->fly_mode);
         console_log(con, "Fly mode: %s", ctx->camera->fly_mode ? "ON" : "OFF");
     }
     // --- fly_speed <N> ---
@@ -624,24 +622,21 @@ void console_execute(Console *con, CommandContext *ctx)
     else if (strcmp(tokens[0], "fog") == 0 && ntokens >= 2)
     {
         bool en = atoi(tokens[1]) != 0;
-        bool curr_en;
-        float start, end;
-        uint32_t color;
-        render_get_fog(&curr_en, &start, &end, &color);
-        render_set_fog(en, start, end, color);
+        RoninFogConfiguration fog = roninGetFogConfiguration(ctx->engine);
+        fog.enabled = en;
+        roninSetFogConfiguration(ctx->engine, fog);
         console_log(con, "Fog: %s", en ? "ON" : "OFF");
     }
     // --- fog_dist <start> <end> ---
     else if (strcmp(tokens[0], "fog_dist") == 0 && ntokens >= 3)
     {
-        float start = (float)atof(tokens[1]);
-        float end = (float)atof(tokens[2]);
-        bool curr_en;
-        float curr_start, curr_end;
-        uint32_t color;
-        render_get_fog(&curr_en, &curr_start, &curr_end, &color);
-        render_set_fog(curr_en, start, end, color);
-        console_log(con, "Fog dist: %.1f - %.1f", start, end);
+        RoninFogConfiguration fog = roninGetFogConfiguration(ctx->engine);
+        fog.startDistance = (float)atof(tokens[1]);
+        fog.endDistance = (float)atof(tokens[2]);
+        if (roninSetFogConfiguration(ctx->engine, fog))
+            console_log(con, "Fog dist: %.1f - %.1f", fog.startDistance, fog.endDistance);
+        else
+            console_log(con, "ERROR: invalid fog distances");
     }
     // --- fog_color <hex> ---
     else if (strcmp(tokens[0], "fog_color") == 0 && ntokens >= 2)
@@ -651,11 +646,9 @@ void console_execute(Console *con, CommandContext *ctx)
         if ((color & 0xFF000000) == 0)
             color |= 0xFF000000;
 
-        bool curr_en;
-        float start, end;
-        uint32_t curr_color;
-        render_get_fog(&curr_en, &start, &end, &curr_color);
-        render_set_fog(curr_en, start, end, color);
+        RoninFogConfiguration fog = roninGetFogConfiguration(ctx->engine);
+        fog.color = color;
+        roninSetFogConfiguration(ctx->engine, fog);
         console_log(con, "Fog color: %08X", color);
     }
     // --- skybox <top_hex> <bottom_hex> ---
@@ -668,43 +661,36 @@ void console_execute(Console *con, CommandContext *ctx)
         if ((bottom & 0xFF000000) == 0)
             bottom |= 0xFF000000;
 
-        render_set_skybox(top, bottom);
+        roninSetSkyboxColors(ctx->engine, top, bottom);
         console_log(con, "Skybox set");
     }
     // --- vsync <0/1> ---
     else if (strcmp(tokens[0], "vsync") == 0 && ntokens >= 2)
     {
         int enable = atoi(tokens[1]);
-        if (ctx->renderer)
-        {
-            if (SDL_RenderSetVSync(ctx->renderer, enable) == 0)
-            {
-                console_log(con, "VSync set to %s", enable ? "ON" : "OFF");
-            }
-            else
-            {
-                console_log(con, "VSync error: %s", SDL_GetError());
-            }
-        }
+        if (roninSetVerticalSyncEnabled(ctx->engine, enable != 0))
+            console_log(con, "VSync set to %s", enable ? "ON" : "OFF");
         else
-        {
-            console_log(con, "Renderer not available");
-        }
+            console_log(con, "VSync error: %s", SDL_GetError());
     }
     // --- simd <0/1> ---
     else if (strcmp(tokens[0], "simd") == 0 && ntokens >= 2)
     {
         bool enable = atoi(tokens[1]) != 0;
-        render_set_simd(enable);
-        console_log(con, "SIMD: %s", enable ? "ON" : "OFF");
+        if (roninSetSIMDEnabled(ctx->engine, enable))
+            console_log(con, "SIMD: %s", enable ? "ON" : "OFF");
+        else
+            console_log(con, "SIMD unavailable");
     }
     // --- threads <0/1> ---
     else if (strcmp(tokens[0], "threads") == 0 && ntokens >= 2)
     {
         bool enable = atoi(tokens[1]) != 0;
-        render_set_threaded(enable);
-        console_log(con, "Threaded rasterizer: %s (%d workers)",
-                    enable ? "ON" : "OFF", threadpool_get_count());
+        if (roninSetMultithreadingEnabled(ctx->engine, enable))
+            console_log(con, "Threaded rasterizer: %s (%d workers)",
+                        enable ? "ON" : "OFF", roninGetWorkerThreadCount(ctx->engine));
+        else
+            console_log(con, "No render workers available");
     }
     // -- threads_count <N> ---
     else if (strcmp(tokens[0], "threads_count") == 0 && ntokens >= 2)
@@ -712,9 +698,11 @@ void console_execute(Console *con, CommandContext *ctx)
         int count = atoi(tokens[1]);
         if (count < 1)
             count = 1;
-        threadpool_shutdown();
-        threadpool_init(count);
-        console_log(con, "Thread pool resized: %d workers", count);
+        if (count > MAX_WORKER_THREADS)
+            count = MAX_WORKER_THREADS;
+        bool resized = roninSetWorkerThreadCount(ctx->engine, count);
+        console_log(con, resized ? "Thread pool resized: %d workers" : "Worker resize incomplete: %d workers",
+                    roninGetWorkerThreadCount(ctx->engine));
     } // --- resolution <w> <h> ---
     else if (strcmp(tokens[0], "resolution") == 0)
     {

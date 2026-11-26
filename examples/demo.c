@@ -11,19 +11,10 @@
 #include "graphics/mesh.h"
 #include "graphics/render.h"
 #include "graphics/clip.h"
-#include "graphics/texture.h"
 #include "graphics/hud.h"
 #include "core/camera.h"
-#include "core/obj_loader.h"
 #include "core/entity.h"
 #include "core/console.h"
-#include "core/level.h"
-#include "core/collision_grid.h"
-#include "core/chunk.h"
-#include "core/threads.h"
-
-#define WINDOW_WIDTH 800
-#define WINDOW_HEIGHT 600
 
 #define COLOR_BLACK 0xFF000000
 #define COLOR_WHITE 0xFFFFFFFF
@@ -65,29 +56,23 @@ int main(int argc, char *argv[])
 
     RoninEngineConfiguration config = roninGetDefaultEngineConfiguration();
     config.windowTitle = "Software Renderer";
-    config.windowWidth = WINDOW_WIDTH;
-    config.windowHeight = WINDOW_HEIGHT;
     RoninEngine *engine = roninCreateEngine(&config);
     if (!engine)
         return 1;
 
-    SDL_Window *window = roninGetSDLWindow(engine);
-    SDL_Renderer *renderer = roninGetSDLRenderer(engine);
     Scene *scene = roninGetScene(engine);
     Camera *camera = roninGetCamera(engine);
 
-    float fog_start = 50.0f;
-    float fog_end = 500.0f;
-    uint32_t fog_color = 0xFF808080;
-    render_set_fog(true, fog_start, fog_end, fog_color);
-    render_set_skybox(0xFF202050, 0xFF808080); // Dark blue to Grey gradient
+    roninSetFogConfiguration(engine, (RoninFogConfiguration){
+        .enabled = true, .startDistance = 50.0f, .endDistance = 500.0f, .color = 0xFF808080});
+    roninSetSkyboxColors(engine, 0xFF202050, 0xFF808080);
 
     // Floor tiles (textured, static - vertices in world space)
     Mesh floor_tiles[MAX_FLOOR_TILES];
     int floor_tile_count = mesh_generate_floor(floor_tiles);
 
-    Texture floor_tex;
-    if (texture_create_checker(&floor_tex, 64, 8, 0xFFFF69B4, 0xFF808080) != 0)
+    RoninTexture *floor_texture = roninCreateCheckerboardTexture(engine, 64, 8, 0xFFFF69B4, 0xFF808080);
+    if (!floor_texture)
     {
         roninDestroyEngine(engine);
         return 1;
@@ -96,8 +81,14 @@ int main(int argc, char *argv[])
     for (int i = 0; i < floor_tile_count; i++)
     {
         int idx = scene_add_mesh(scene, &floor_tiles[i], (Vec3){0, 0, 0}, 1.0f);
-        scene_set_texture(scene, idx, &floor_tex, 0.5f);
-        scene->entities[idx].pickable = false;
+        if (idx < 0)
+        {
+            roninDestroyEngine(engine);
+            return 1;
+        }
+        RoninEntityId tile = scene->entities[idx].id;
+        roninSetEntityTexture(engine, tile, floor_texture, 0.5f);
+        roninSetEntityPickable(engine, tile, false);
     }
 
     Mesh cube_mesh = mesh_cube();
@@ -113,48 +104,57 @@ int main(int argc, char *argv[])
         {-half_floor, cube_y, half_floor},
         {half_floor, cube_y, half_floor}};
 
-    int cube_indices[4];
+    RoninEntityId cubes[4];
     for (int i = 0; i < 4; i++)
     {
-        cube_indices[i] = scene_add_mesh(scene, &cube_mesh, cube_positions[i], 1.0f);
-        scene_set_rotation_speed(scene, cube_indices[i], (Vec3){0, 0.8f, 0});
+        int index = scene_add_mesh(scene, &cube_mesh, cube_positions[i], 1.0f);
+        if (index < 0)
+        {
+            roninDestroyEngine(engine);
+            return 1;
+        }
+        cubes[i] = scene->entities[index].id;
+        roninSetEntityRotationSpeed(engine, cubes[i], (Vec3){0, 0.8f, 0});
     }
 
     // Teapot (loaded OBJ)
-    OBJMesh teapot;
     Font hud_font;
 
     if (hud_font_init(&hud_font) != 0)
     {
         LOG_ERROR("Failed to initialize HUD font");
-        texture_free(&floor_tex);
         roninDestroyEngine(engine);
         return 1;
     }
 
-    if (obj_load(&teapot, "assets/utah_teapot.obj") != 0)
+    RoninModel *teapot = roninLoadModelFromFile(engine, "assets/utah_teapot.obj");
+    if (!teapot)
     {
         LOG_ERROR("Failed to load teapot model");
         hud_font_free(&hud_font);
-        texture_free(&floor_tex);
         roninDestroyEngine(engine);
         return 1;
     }
 
-    int teapot_idx = scene_add_obj(scene, &teapot, (Vec3){3.0f, 0.0f, -3.0f}, 0.4f);
-    scene_set_rotation_speed(scene, teapot_idx, (Vec3){0, 0.8f, 0});
+    RoninEntityId teapot_entity = roninCreateEntityFromModel(engine, teapot, (Vec3){3.0f, 0.0f, -3.0f}, 0.4f);
+    if (!teapot_entity)
+    {
+        hud_font_free(&hud_font);
+        roninDestroyEngine(engine);
+        return 1;
+    }
+    roninSetEntityRotationSpeed(engine, teapot_entity, (Vec3){0, 0.8f, 0});
 
     LOG_INFO("Scene populated: %d entities", scene->count);
 
-    int window_width = WINDOW_WIDTH;
-    int window_height = WINDOW_HEIGHT;
-
-    camera_init(camera, (Vec3){0, 2, 0}, 0.0f, 0.0f);
+    roninSetCameraPosition(engine, (Vec3){0, 2, 0});
 
     // Register cube colliders from entity AABBs
     for (int i = 0; i < 4; i++)
     {
-        camera_add_collider(camera, entity_get_world_aabb(&scene->entities[cube_indices[i]]));
+        AABB bounds;
+        if (roninGetEntityBounds(engine, cubes[i], &bounds))
+            camera_add_collider(camera, bounds);
     }
 
     // Floor boundary walls
@@ -174,7 +174,9 @@ int main(int argc, char *argv[])
                                      .max = {floor_half + wall_thick, 10, floor_half}});
 
     // Teapot collider
-    camera_add_collider(camera, entity_get_world_aabb(&scene->entities[teapot_idx]));
+    AABB teapot_bounds;
+    if (roninGetEntityBounds(engine, teapot_entity, &teapot_bounds))
+        camera_add_collider(camera, teapot_bounds);
 
     LOG_INFO("Registered %d colliders", camera->collider_count);
 
@@ -185,13 +187,10 @@ int main(int argc, char *argv[])
     console_init(&console);
     console_log(&console, "Engine console ready. Type 'help'.");
 
-    bool running = true;
     int selected_entity = -1;
     static char current_map_path[256] = {0};
 
     bool debug_aabb = false;
-    bool vsync_enabled = true;
-    bool threaded_enabled = false;
     int resolution_index = 1; // 0=320x240, 1=640x480, 2=800x600
 
     float hit_timers[MAX_ENTITIES] = {0};
@@ -199,16 +198,13 @@ int main(int argc, char *argv[])
     cmd_ctx.hit_timers = hit_timers;
     cmd_ctx.scene = scene;
     cmd_ctx.camera = camera;
-    cmd_ctx.teapot = &teapot;
+    cmd_ctx.teapot = teapot;
     cmd_ctx.cube_mesh = &cube_mesh;
     cmd_ctx.engine = engine;
     cmd_ctx.current_map_path = current_map_path;
-    cmd_ctx.running = &running;
-    cmd_ctx.console = &console;
     cmd_ctx.state = &game_state;
     cmd_ctx.selected_entity = &selected_entity;
     cmd_ctx.debug_aabb = &debug_aabb;
-    cmd_ctx.renderer = renderer;
 
     bool shoot_requested = false;
     bool select_requested = false;
@@ -216,7 +212,6 @@ int main(int argc, char *argv[])
     int hovered_entity = -1;
 
     Projectile projectiles[MAX_PROJECTILES] = {0};
-
 
     // Debug ray visualization
     Vec3 debug_ray_start = {0, 0, 0};
@@ -228,10 +223,10 @@ int main(int argc, char *argv[])
     bool mouse_down = false;
     int menu_scroll_delta = 0;
 
-    SDL_SetRelativeMouseMode(SDL_TRUE);
+    roninSetRelativeMouseModeEnabled(engine, true);
     LOG_INFO("Entering main loop (WASD + Mouse, ESC=Pause, ~=Console)");
 
-    while (running && roninIsWindowOpen(engine))
+    while (roninIsWindowOpen(engine))
     {
         roninBeginFrame(engine);
         float dt = roninGetFrameDeltaTime(engine);
@@ -242,18 +237,14 @@ int main(int argc, char *argv[])
         while (roninPollInputEvent(engine, &event))
         {
             if (!roninIsWindowOpen(engine))
-            {
-                running = false;
                 break;
-            }
 
-            if (event.type == SDL_WINDOWEVENT &&
-                event.window.event == SDL_WINDOWEVENT_RESIZED)
-            {
-                window_width = event.window.data1;
-                window_height = event.window.data2;
-                LOG_INFO("Window resized: %dx%d", window_width, window_height);
-            }
+            if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT)
+                SDL_free(event.drop.file);
+#if SDL_VERSION_ATLEAST(2, 0, 22)
+            if (event.type == SDL_TEXTEDITING_EXT)
+                SDL_free(event.editExt.text);
+#endif
 
             // --- Console mode input ---
             if (game_state == GAME_STATE_CONSOLE)
@@ -264,7 +255,7 @@ int main(int argc, char *argv[])
                     if (key == SDLK_BACKQUOTE)
                     {
                         game_set_state(&game_state, GAME_STATE_PLAYING);
-                        SDL_SetRelativeMouseMode(SDL_TRUE);
+                        roninSetRelativeMouseModeEnabled(engine, true);
                         LOG_INFO("Console closed");
                     }
                     else if (key == SDLK_ESCAPE)
@@ -336,7 +327,7 @@ int main(int argc, char *argv[])
                         if (menu_state == MENU_MAIN)
                         {
                             game_set_state(&game_state, GAME_STATE_PLAYING);
-                            SDL_SetRelativeMouseMode(SDL_TRUE);
+                            roninSetRelativeMouseModeEnabled(engine, true);
                             LOG_INFO("Resumed");
                         }
                         else
@@ -351,7 +342,7 @@ int main(int argc, char *argv[])
                     }
                     else if (key == SDLK_q)
                     {
-                        running = false;
+                        roninRequestWindowClose(engine);
                     }
                 }
                 continue;
@@ -364,12 +355,12 @@ int main(int argc, char *argv[])
                 {
                 case SDLK_ESCAPE:
                     game_set_state(&game_state, GAME_STATE_PAUSED);
-                    SDL_SetRelativeMouseMode(SDL_FALSE);
+                    roninSetRelativeMouseModeEnabled(engine, false);
                     LOG_INFO("Paused");
                     break;
                 case SDLK_BACKQUOTE:
                     game_set_state(&game_state, GAME_STATE_CONSOLE);
-                    SDL_SetRelativeMouseMode(SDL_FALSE);
+                    roninSetRelativeMouseModeEnabled(engine, false);
                     LOG_INFO("Console opened");
                     break;
                 case SDLK_b:
@@ -381,7 +372,7 @@ int main(int argc, char *argv[])
             {
                 float delta_yaw = event.motion.xrel * CAMERA_SENSITIVITY;
                 float delta_pitch = -event.motion.yrel * CAMERA_SENSITIVITY;
-                camera_rotate(camera, delta_yaw, delta_pitch);
+                roninRotateCamera(engine, delta_yaw, delta_pitch);
             }
             if (event.type == SDL_MOUSEBUTTONDOWN)
             {
@@ -392,33 +383,34 @@ int main(int argc, char *argv[])
             }
         }
 
+        if (!roninIsWindowOpen(engine))
+            break;
+
         // --- Update (only while playing) ---
         if (game_state == GAME_STATE_PLAYING)
         {
             // Poll held controls after events have updated SDL's keyboard state.
-            const Uint8 *keys = SDL_GetKeyboardState(NULL);
-            bool input_focused = SDL_GetKeyboardFocus() == window;
             float current_speed = camera->fly_mode ? camera->fly_speed : CAMERA_WALK_SPEED;
-            if (input_focused && (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]))
+            if (roninIsKeyDown(engine, SDL_SCANCODE_LSHIFT) || roninIsKeyDown(engine, SDL_SCANCODE_RSHIFT))
                 current_speed *= 2.0f;
 
             float move_speed = current_speed * dt;
             Vec3 move_delta = {0, 0, 0};
-            if (input_focused && keys[SDL_SCANCODE_W])
+            if (roninIsKeyDown(engine, SDL_SCANCODE_W))
                 move_delta = vec3_add(move_delta, vec3_mul(camera->direction, move_speed));
-            if (input_focused && keys[SDL_SCANCODE_S])
+            if (roninIsKeyDown(engine, SDL_SCANCODE_S))
                 move_delta = vec3_add(move_delta, vec3_mul(camera->direction, -move_speed));
-            if (input_focused && keys[SDL_SCANCODE_A])
+            if (roninIsKeyDown(engine, SDL_SCANCODE_A))
                 move_delta = vec3_sub(move_delta, vec3_mul(camera->right, move_speed));
-            if (input_focused && keys[SDL_SCANCODE_D])
+            if (roninIsKeyDown(engine, SDL_SCANCODE_D))
                 move_delta = vec3_add(move_delta, vec3_mul(camera->right, move_speed));
 
             if (move_delta.x != 0 || move_delta.y != 0 || move_delta.z != 0)
-                camera_try_move(camera, move_delta);
+                roninMoveCameraWithCollision(engine, move_delta);
 
             // Apply gravity and handle jumping
             camera_apply_gravity(camera, dt);
-            if (input_focused && keys[SDL_SCANCODE_SPACE])
+            if (roninIsKeyDown(engine, SDL_SCANCODE_SPACE))
                 camera_jump(camera);
 
             roninUpdateScene(engine, dt);
@@ -473,13 +465,15 @@ int main(int argc, char *argv[])
 
         // --- Render (always) ---
         Mat4 vp = roninGetViewProjectionMatrix(engine);
-        Ray center_ray = roninGetScreenRay(engine, RENDER_WIDTH / 2, RENDER_HEIGHT / 2);
+        int render_width, render_height;
+        roninGetRenderResolution(engine, &render_width, &render_height);
+        Ray center_ray = roninGetScreenRay(engine, render_width / 2, render_height / 2);
 
         // Hover detection and queued actions (only while playing)
         if (game_state == GAME_STATE_PLAYING)
         {
-            float t;
-            hovered_entity = scene_ray_pick(scene, center_ray, &t);
+            // The demo console identifies entities by numeric scene slot.
+            hovered_entity = scene_ray_pick(scene, center_ray, NULL);
 
             if (shoot_requested)
             {
@@ -541,7 +535,7 @@ int main(int argc, char *argv[])
         roninSetWireframeEnabled(engine, console.wireframe);
         roninRenderScene(engine);
         RenderStats render_stats = roninGetRenderingStatistics(engine);
-        if (render_get_threaded() && threadpool_is_active() && console.debug_tiles)
+        if (roninIsMultithreadingEnabled(engine) && console.debug_tiles)
             render_draw_tile_debug();
 
         if (debug_aabb)
@@ -615,13 +609,15 @@ int main(int argc, char *argv[])
         int old_res_index = resolution_index;
         if (game_state == GAME_STATE_PAUSED)
         {
-            int mx, my;
-            SDL_GetMouseState(&mx, &my);
-            int rmx = (int)(mx * ((float)RENDER_WIDTH / window_width));
-            int rmy = (int)(my * ((float)RENDER_HEIGHT / window_height));
+            int mx, my, window_width, window_height;
+            roninGetMousePosition(engine, &mx, &my);
+            roninGetWindowSize(engine, &window_width, &window_height);
+            int rmx = window_width > 0 ? (int)(mx * ((float)render_width / window_width)) : 0;
+            int rmy = window_height > 0 ? (int)(my * ((float)render_height / window_height)) : 0;
 
-            bool fog_enabled;
-            render_get_fog(&fog_enabled, &fog_start, &fog_end, &fog_color);
+            RoninFogConfiguration fog = roninGetFogConfiguration(engine);
+            bool vsync_enabled = roninIsVerticalSyncEnabled(engine);
+            bool threaded_enabled = roninIsMultithreadingEnabled(engine);
 
             MenuData menu_data;
             menu_data.backface_cull = &console.backface_cull;
@@ -631,7 +627,7 @@ int main(int argc, char *argv[])
             menu_data.draw_aabb = &debug_aabb;
             menu_data.debug_rays = &console.debug_rays;
             menu_data.debug_tiles = &console.debug_tiles;
-            menu_data.fog_end = &fog_end;
+            menu_data.fog_end = &fog.endDistance;
             menu_data.vsync = &vsync_enabled;
             menu_data.threaded = &threaded_enabled;
             menu_data.resolution_index = &resolution_index;
@@ -641,28 +637,15 @@ int main(int argc, char *argv[])
             int action = hud_draw_pause_menu(&hud_font, rmx, rmy, menu_clicked, mouse_down, menu_scroll_delta, &menu_state, &menu_data);
 
             if (old_vsync != vsync_enabled)
-            {
-                if (SDL_RenderSetVSync(renderer, vsync_enabled) != 0)
-                {
-                    LOG_ERROR("Failed to set VSync: %s", SDL_GetError());
-                }
-                else
-                {
-                    LOG_INFO("VSync set to %s", vsync_enabled ? "ON" : "OFF");
-                }
-            }
-
+                roninSetVerticalSyncEnabled(engine, vsync_enabled);
             if (old_threaded != threaded_enabled)
-            {
-                render_set_threaded(threaded_enabled);
-            }
-
-            render_set_fog(fog_enabled, fog_start, fog_end, fog_color);
+                roninSetMultithreadingEnabled(engine, threaded_enabled);
+            roninSetFogConfiguration(engine, fog);
 
             if (action == 1) // Resume
             {
                 game_set_state(&game_state, GAME_STATE_PLAYING);
-                SDL_SetRelativeMouseMode(SDL_TRUE);
+                roninSetRelativeMouseModeEnabled(engine, true);
                 menu_state = MENU_MAIN;
                 LOG_INFO("Resumed");
             }
@@ -674,7 +657,7 @@ int main(int argc, char *argv[])
             }
             else if (action == 3) // Quit
             {
-                running = false;
+                roninRequestWindowClose(engine);
             }
         }
         else if (game_state == GAME_STATE_CONSOLE)
@@ -696,9 +679,7 @@ int main(int argc, char *argv[])
 
     LOG_INFO("Shutting down...");
 
-    obj_mesh_free(&teapot);
     hud_font_free(&hud_font);
-    texture_free(&floor_tex);
     roninDestroyEngine(engine);
 
     LOG_INFO("Goodbye!");
