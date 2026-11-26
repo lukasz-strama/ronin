@@ -64,6 +64,7 @@ size_t render_get_cmd_count(void);
 void render_shutdown(void);
 void render_draw_tile_debug(void);
 
+size_t render_resolution_pixels(int width, int height);
 void render_set_resolution(int width, int height);
 
 #endif

@@ -38,6 +38,65 @@
 static uint32_t *framebuffer = NULL;
 static float *zbuffer = NULL;
 
+// Called on the main thread between frames, after any worker dispatch has finished.
+static bool resize_render_targets(SDL_Renderer *renderer, SDL_Texture **texture,
+                                  Mat4 *proj, int width, int height)
+{
+    size_t pixels = render_resolution_pixels(width, height);
+    if (pixels == 0)
+    {
+        LOG_ERROR("Invalid render resolution: %dx%d", width, height);
+        return false;
+    }
+    if (*texture && width == RENDER_WIDTH && height == RENDER_HEIGHT)
+        return true;
+
+    SDL_RendererInfo info;
+    if (SDL_GetRendererInfo(renderer, &info) == 0 &&
+        ((info.max_texture_width > 0 && width > info.max_texture_width) ||
+         (info.max_texture_height > 0 && height > info.max_texture_height)))
+    {
+        LOG_ERROR("Render resolution %dx%d exceeds SDL renderer limits", width, height);
+        return false;
+    }
+
+    SDL_Texture *new_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                                                 SDL_TEXTUREACCESS_STREAMING, width, height);
+    if (!new_texture)
+    {
+        LOG_ERROR("SDL_CreateTexture failed for %dx%d: %s", width, height, SDL_GetError());
+        return false;
+    }
+
+    uint32_t *new_framebuffer = malloc(pixels * sizeof(*new_framebuffer));
+    float *new_zbuffer = malloc(pixels * sizeof(*new_zbuffer));
+    if (!new_framebuffer || !new_zbuffer)
+    {
+        LOG_ERROR("Failed to allocate render buffers for %dx%d", width, height);
+        free(new_framebuffer);
+        free(new_zbuffer);
+        SDL_DestroyTexture(new_texture);
+        return false;
+    }
+
+    uint32_t *old_framebuffer = framebuffer;
+    float *old_zbuffer = zbuffer;
+    SDL_Texture *old_texture = *texture;
+    framebuffer = new_framebuffer;
+    zbuffer = new_zbuffer;
+    *texture = new_texture;
+    *proj = mat4_perspective(PI / 3.0f, (float)width / (float)height, 0.1f, 10000.0f);
+    render_set_resolution(width, height);
+    render_set_framebuffer(framebuffer);
+    render_set_zbuffer(zbuffer);
+
+    free(old_framebuffer);
+    free(old_zbuffer);
+    if (old_texture)
+        SDL_DestroyTexture(old_texture);
+    return true;
+}
+
 static void game_set_state(GameState *state, GameState next_state) {
     *state = next_state;
     // Text input enables compositor input methods; only the console needs it.
@@ -86,35 +145,15 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    SDL_Texture *texture = SDL_CreateTexture(
-        renderer,
-        SDL_PIXELFORMAT_ARGB8888,
-        SDL_TEXTUREACCESS_STREAMING,
-        RENDER_WIDTH,
-        RENDER_HEIGHT);
-    if (!texture)
+    SDL_Texture *texture = NULL;
+    Mat4 proj;
+    if (!resize_render_targets(renderer, &texture, &proj, RENDER_WIDTH, RENDER_HEIGHT))
     {
-        LOG_ERROR("SDL_CreateTexture failed: %s", SDL_GetError());
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 1;
     }
-
-    framebuffer = malloc(g_render_width * g_render_height * sizeof(uint32_t));
-    zbuffer = malloc(g_render_width * g_render_height * sizeof(float));
-    if (!framebuffer || !zbuffer)
-    {
-        LOG_ERROR("Failed to allocate render buffers");
-        SDL_DestroyTexture(texture);
-        SDL_DestroyRenderer(renderer);
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
-    }
-
-    render_set_framebuffer(framebuffer);
-    render_set_zbuffer(zbuffer);
 
     int num_cores = SDL_GetCPUCount();
     if (num_cores < 1)
@@ -196,13 +235,8 @@ int main(int argc, char *argv[])
 
     LOG_INFO("Scene populated: %d entities", scene.count);
 
-    float aspect = (float)RENDER_WIDTH / (float)RENDER_HEIGHT;
-    Mat4 proj = mat4_perspective(PI / 3.0f, aspect, 0.1f, 10000.0f);
-
     int window_width = WINDOW_WIDTH;
     int window_height = WINDOW_HEIGHT;
-    int tracked_rw = g_render_width;
-    int tracked_rh = g_render_height;
 
     Camera camera;
     camera_init(&camera, (Vec3){0, 2, 0}, 0.0f, 0.0f);
@@ -336,7 +370,17 @@ int main(int argc, char *argv[])
                     }
                     else if (key == SDLK_RETURN)
                     {
+                        cmd_ctx.resolution_width = 0;
                         console_execute(&console, &cmd_ctx);
+                        if (cmd_ctx.resolution_width > 0)
+                        {
+                            int w = cmd_ctx.resolution_width;
+                            int h = cmd_ctx.resolution_height;
+                            if (resize_render_targets(renderer, &texture, &proj, w, h))
+                                console_log(&console, "Resolution: %dx%d", w, h);
+                            else
+                                console_log(&console, "Resolution change to %dx%d failed", w, h);
+                        }
                         game_set_state(&game_state, game_state);
                     }
                     else if (key == SDLK_BACKSPACE)
@@ -443,29 +487,6 @@ int main(int argc, char *argv[])
                 else if (event.button.button == SDL_BUTTON_RIGHT)
                     select_requested = true;
             }
-        }
-
-        // --- Resolution change detection ---
-        if (g_render_width != tracked_rw || g_render_height != tracked_rh)
-        {
-            tracked_rw = g_render_width;
-            tracked_rh = g_render_height;
-
-            free(framebuffer);
-            free(zbuffer);
-            framebuffer = malloc(tracked_rw * tracked_rh * sizeof(uint32_t));
-            zbuffer = malloc(tracked_rw * tracked_rh * sizeof(float));
-            render_set_framebuffer(framebuffer);
-            render_set_zbuffer(zbuffer);
-
-            SDL_DestroyTexture(texture);
-            texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
-                                        SDL_TEXTUREACCESS_STREAMING,
-                                        tracked_rw, tracked_rh);
-
-            aspect = (float)tracked_rw / (float)tracked_rh;
-            proj = mat4_perspective(PI / 3.0f, aspect, 0.1f, 10000.0f);
-            LOG_INFO("Render buffers resized: %dx%d", tracked_rw, tracked_rh);
         }
 
         // --- Update (only while playing) ---
@@ -725,6 +746,7 @@ int main(int argc, char *argv[])
             hud_draw_cull_stats(&hud_font, &render_stats, scene.count);
         }
 
+        int old_res_index = resolution_index;
         if (game_state == GAME_STATE_PAUSED)
         {
             int mx, my;
@@ -748,7 +770,6 @@ int main(int argc, char *argv[])
             menu_data.threaded = &threaded_enabled;
             menu_data.resolution_index = &resolution_index;
 
-            int old_res_index = resolution_index;
             bool old_vsync = vsync_enabled;
             bool old_threaded = threaded_enabled;
             int action = hud_draw_pause_menu(&hud_font, rmx, rmy, menu_clicked, mouse_down, menu_scroll_delta, &menu_state, &menu_data);
@@ -768,13 +789,6 @@ int main(int argc, char *argv[])
             if (old_threaded != threaded_enabled)
             {
                 render_set_threaded(threaded_enabled);
-            }
-
-            if (old_res_index != resolution_index)
-            {
-                static const int res_table[][2] = {{320, 240}, {640, 480}, {800, 600}};
-                render_set_resolution(res_table[resolution_index][0],
-                                      res_table[resolution_index][1]);
             }
 
             render_set_fog(fog_enabled, fog_start, fog_end, fog_color);
@@ -806,6 +820,15 @@ int main(int argc, char *argv[])
         SDL_RenderClear(renderer);
         SDL_RenderCopy(renderer, texture, NULL, NULL);
         SDL_RenderPresent(renderer);
+
+        if (old_res_index != resolution_index)
+        {
+            static const int res_table[][2] = {{320, 240}, {640, 480}, {800, 600}};
+            if (!resize_render_targets(renderer, &texture, &proj,
+                                       res_table[resolution_index][0],
+                                       res_table[resolution_index][1]))
+                resolution_index = old_res_index;
+        }
     }
 
     LOG_INFO("Shutting down...");

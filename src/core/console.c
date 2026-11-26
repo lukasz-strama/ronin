@@ -9,6 +9,8 @@
 #include <stdarg.h>
 #include <string.h>
 #include <stdlib.h>
+#include <errno.h>
+#include <limits.h>
 
 // Console overlay dimensions (in render-space pixels)
 #define CON_MARGIN_X 6
@@ -163,6 +165,18 @@ void console_draw(const Console *con, const Font *font)
         int cx = x0 + pad + FONT_GLYPH_W + 2 + con->cursor * FONT_GLYPH_W;
         hud_blit_rect(cx, input_y, FONT_GLYPH_W, FONT_GLYPH_H, CON_TEXT_CLR);
     }
+}
+
+static bool parse_dimension(const char *token, int *dimension)
+{
+    char *end;
+    errno = 0;
+    long value = strtol(token, &end, 10);
+    if (end == token || *end != '\0' || errno == ERANGE || value <= 0 || value > INT_MAX)
+        return false;
+
+    *dimension = (int)value;
+    return true;
 }
 
 // Tokenize input and dispatch commands
@@ -566,12 +580,19 @@ void console_execute(Console *con, CommandContext *ctx)
         threadpool_init(count);
         console_log(con, "Thread pool resized: %d workers", count);
     } // --- resolution <w> <h> ---
-    else if (strcmp(tokens[0], "resolution") == 0 && ntokens >= 3)
+    else if (strcmp(tokens[0], "resolution") == 0)
     {
-        int w = atoi(tokens[1]);
-        int h = atoi(tokens[2]);
-        render_set_resolution(w, h);
-        console_log(con, "Resolution: %dx%d", g_render_width, g_render_height);
+        int w, h;
+        if (ntokens != 3 || !parse_dimension(tokens[1], &w) ||
+            !parse_dimension(tokens[2], &h) || render_resolution_pixels(w, h) == 0)
+        {
+            console_log(con, "Usage: resolution <W> <H> (minimum 80x60, within limits)");
+        }
+        else
+        {
+            ctx->resolution_width = w;
+            ctx->resolution_height = h;
+        }
     } // --- unknown command ---
     else
     {

@@ -61,6 +61,8 @@ typedef struct
     int *selected_entity;
     bool *debug_aabb;
     struct SDL_Renderer *renderer;
+    int resolution_width;
+    int resolution_height;
 } CommandContext;
 
 void console_execute(Console *con, CommandContext *ctx);

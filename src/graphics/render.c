@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <float.h>
+#include <limits.h>
 
 static uint32_t *g_framebuffer = NULL;
 static float *g_zbuffer = NULL;
@@ -23,12 +24,27 @@ void render_set_zbuffer(float *buffer)
     LOG_INFO("Z-buffer initialized");
 }
 
+size_t render_resolution_pixels(int width, int height)
+{
+    if (width < 80 || height < 60)
+        return 0;
+
+    // Keep the SDL pitch and renderer pixel indices representable as int.
+    if ((size_t)width > INT_MAX / sizeof(uint32_t) || height > INT_MAX / width ||
+        (size_t)height > SIZE_MAX / (size_t)width / sizeof(uint32_t) ||
+        (size_t)height > SIZE_MAX / (size_t)width / sizeof(float))
+        return 0;
+
+    return (size_t)width * height;
+}
+
 void render_set_resolution(int width, int height)
 {
-    if (width < 80)
-        width = 80;
-    if (height < 60)
-        height = 60;
+    if (render_resolution_pixels(width, height) == 0)
+    {
+        LOG_ERROR("Invalid render resolution: %dx%d", width, height);
+        return;
+    }
     g_render_width = width;
     g_render_height = height;
     LOG_INFO("Render resolution set to %dx%d", width, height);
