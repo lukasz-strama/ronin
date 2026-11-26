@@ -8,9 +8,9 @@
 
 static void trim_line(char *line)
 {
-    char *end = line + strlen(line) - 1;
-    while (end > line && (*end == '\n' || *end == '\r' || isspace(*end)))
-        *end-- = '\0';
+    size_t length = strlen(line);
+    while (length > 0 && isspace((unsigned char)line[length - 1]))
+        line[--length] = '\0';
 }
 
 int level_parse(const char *path, LevelData *data)
@@ -84,6 +84,13 @@ int level_parse(const char *path, LevelData *data)
                          def->x, def->y, def->z, def->rot_y);
             }
         }
+    }
+
+    if (ferror(fp))
+    {
+        LOG_ERROR("Failed to read level file: %s", path);
+        fclose(fp);
+        return 1;
     }
 
     fclose(fp);

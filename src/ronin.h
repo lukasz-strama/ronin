@@ -10,6 +10,14 @@
 typedef struct RoninEngine RoninEngine;
 typedef struct RoninModel RoninModel;
 typedef struct RoninTexture RoninTexture;
+typedef struct RoninLevel RoninLevel;
+
+typedef struct
+{
+    const char *type;
+    Vec3 position;
+    float yaw; // Radians.
+} RoninLevelEntityDefinition;
 
 // An ID belongs to its creating engine and remains stable until the entity is destroyed.
 // Zero denotes an invalid ID or a ray miss. Destroyed IDs are never reassigned.
@@ -169,6 +177,20 @@ Mat4 roninGetViewProjectionMatrix(RoninEngine *engine);
 // entity bounds; distance (if supplied) is in world units and written only on a hit.
 Ray roninGetScreenRay(RoninEngine *engine, int x, int y);
 RoninEntityId roninCastRay(const RoninEngine *engine, Ray ray, float *distance);
+
+// Parse .lvl metadata without changing the world, scene or camera. NULL reports failure.
+// The engine owns the level and the strings returned from it until unload or destruction.
+// Relative mesh paths resolve beside the .lvl file first, then from the working directory
+// for legacy levels. Geometry is loaded separately with roninLoadWorldGeometryFromFile.
+RoninLevel *roninLoadLevelFromFile(RoninEngine *engine, const char *path);
+bool roninUnloadLevel(RoninEngine *engine, RoninLevel *level);
+const char *roninGetLevelWorldGeometryPath(const RoninEngine *engine, const RoninLevel *level);
+// Entity definitions are indexed from zero in file order. The player start is separate.
+int roninGetLevelEntityCount(const RoninEngine *engine, const RoninLevel *level);
+bool roninGetLevelEntityDefinition(const RoninEngine *engine, const RoninLevel *level,
+                                   int index, RoninLevelEntityDefinition *definition);
+// The last player start wins. Both outputs are optional and yaw is in radians.
+bool roninGetLevelPlayerStart(const RoninEngine *engine, const RoninLevel *level, Vec3 *position, float *yaw);
 
 // Replace the static OBJ world and its collision data. Failure retains the current world.
 // Loading or unloading world geometry leaves entities and the camera pose intact.

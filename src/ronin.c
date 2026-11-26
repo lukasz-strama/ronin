@@ -2,6 +2,7 @@
 #include "core/chunk.h"
 #include "core/collision_grid.h"
 #include "core/log.h"
+#include "core/level.h"
 #include "core/threads.h"
 #include "graphics/render.h"
 #include "graphics/hud.h"
@@ -9,6 +10,7 @@
 #include <float.h>
 #include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,6 +31,13 @@ struct RoninTexture
     struct RoninTexture *next;
 };
 
+struct RoninLevel
+{
+    LevelData data;
+    char *world_path;
+    struct RoninLevel *next;
+};
+
 struct RoninEngine
 {
     SDL_Window *window;
@@ -41,6 +50,7 @@ struct RoninEngine
     Scene scene;
     RoninModel *models;
     RoninTexture *textures;
+    RoninLevel *levels;
     Camera camera;
     OBJMesh world_mesh;
     CollisionGrid collision_grid;
@@ -229,6 +239,12 @@ static void free_model(RoninModel *model)
     free(model);
 }
 
+static void free_level(RoninLevel *level)
+{
+    free(level->world_path);
+    free(level);
+}
+
 void roninDestroyEngine(RoninEngine *engine)
 {
     if (!engine || engine != s_active_engine)
@@ -250,6 +266,12 @@ void roninDestroyEngine(RoninEngine *engine)
         engine->textures = texture->next;
         texture_free(&texture->image);
         free(texture);
+    }
+    while (engine->levels)
+    {
+        RoninLevel *level = engine->levels;
+        engine->levels = level->next;
+        free_level(level);
     }
     if (engine->framebuffer)
     {
@@ -1192,6 +1214,158 @@ RoninEntityId roninCastRay(const RoninEngine *engine, Ray ray, float *distance)
     if (distance)
         *distance = hit_distance;
     return engine->scene.entities[index].id;
+}
+
+static bool readable_file(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return false;
+
+    fclose(file);
+    return true;
+}
+
+static char *resolve_level_mesh_path(const char *level_path, const char *mesh_path)
+{
+    size_t directory_length = 0;
+    if (mesh_path[0] != '/' && mesh_path[0] != '\\' && mesh_path[1] != ':')
+    {
+        const char *slash = strrchr(level_path, '/');
+        const char *backslash = strrchr(level_path, '\\');
+        if (backslash && (!slash || backslash > slash))
+            slash = backslash;
+        if (slash)
+            directory_length = (size_t)(slash - level_path) + 1;
+    }
+
+    size_t mesh_length = strlen(mesh_path);
+    if (mesh_length >= SIZE_MAX - directory_length)
+        return NULL;
+
+    char *resolved = malloc(directory_length + mesh_length + 1);
+    if (!resolved)
+        return NULL;
+
+    memcpy(resolved, level_path, directory_length);
+    memcpy(resolved + directory_length, mesh_path, mesh_length + 1);
+    if (directory_length > 0 && !readable_file(resolved) && readable_file(mesh_path))
+        memcpy(resolved, mesh_path, mesh_length + 1);
+    return resolved;
+}
+
+RoninLevel *roninLoadLevelFromFile(RoninEngine *engine, const char *path)
+{
+    if (!path || !*path)
+    {
+        LOG_ERROR("A level path is required");
+        return NULL;
+    }
+
+    RoninLevel *level = calloc(1, sizeof(*level));
+    if (!level)
+    {
+        LOG_ERROR("Failed to allocate level data");
+        return NULL;
+    }
+    if (level_parse(path, &level->data) != 0)
+    {
+        free_level(level);
+        return NULL;
+    }
+    if (level->data.has_mesh)
+    {
+        level->world_path = resolve_level_mesh_path(path, level->data.mesh_path);
+        if (!level->world_path)
+        {
+            LOG_ERROR("Failed to resolve the geometry path for level %s", path);
+            free_level(level);
+            return NULL;
+        }
+    }
+
+    level->next = engine->levels;
+    engine->levels = level;
+    return level;
+}
+
+bool roninUnloadLevel(RoninEngine *engine, RoninLevel *level)
+{
+    RoninLevel **link = &engine->levels;
+    while (*link && *link != level)
+        link = &(*link)->next;
+    if (!*link)
+        return false;
+
+    *link = level->next;
+    free_level(level);
+    return true;
+}
+
+static bool owns_level(const RoninEngine *engine, const RoninLevel *level)
+{
+    const RoninLevel *owned = engine->levels;
+    while (owned && owned != level)
+        owned = owned->next;
+    return owned != NULL;
+}
+
+const char *roninGetLevelWorldGeometryPath(const RoninEngine *engine, const RoninLevel *level)
+{
+    return owns_level(engine, level) ? level->world_path : NULL;
+}
+
+int roninGetLevelEntityCount(const RoninEngine *engine, const RoninLevel *level)
+{
+    if (!owns_level(engine, level))
+        return 0;
+
+    int count = 0;
+    for (int i = 0; i < level->data.entity_count; i++)
+    {
+        if (strcmp(level->data.entities[i].type, "player_start") != 0)
+            count++;
+    }
+    return count;
+}
+
+bool roninGetLevelEntityDefinition(const RoninEngine *engine, const RoninLevel *level,
+                                   int index, RoninLevelEntityDefinition *definition)
+{
+    if (!definition || index < 0 || !owns_level(engine, level))
+        return false;
+
+    for (int i = 0; i < level->data.entity_count; i++)
+    {
+        const EntityDef *entity = &level->data.entities[i];
+        if (strcmp(entity->type, "player_start") != 0 && index-- == 0)
+        {
+            *definition = (RoninLevelEntityDefinition){
+                entity->type, {entity->x, entity->y, entity->z}, entity->rot_y * (PI / 180.0f)};
+            return true;
+        }
+    }
+    return false;
+}
+
+bool roninGetLevelPlayerStart(const RoninEngine *engine, const RoninLevel *level, Vec3 *position, float *yaw)
+{
+    if (!owns_level(engine, level))
+        return false;
+
+    for (int i = level->data.entity_count - 1; i >= 0; i--)
+    {
+        const EntityDef *entity = &level->data.entities[i];
+        if (strcmp(entity->type, "player_start") == 0)
+        {
+            if (position)
+                *position = (Vec3){entity->x, entity->y, entity->z};
+            if (yaw)
+                *yaw = entity->rot_y * (PI / 180.0f);
+            return true;
+        }
+    }
+    return false;
 }
 
 bool roninLoadWorldGeometryFromFile(RoninEngine *engine, const char *path)
