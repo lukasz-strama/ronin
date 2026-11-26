@@ -56,9 +56,23 @@ float roninGetFrameDeltaTime(const RoninEngine *engine);
 // Both track SDL quit and window-close events. The caller owns any SDL event payload it receives.
 bool roninPollInputEvent(RoninEngine *engine, SDL_Event *event);
 void roninPollInputEvents(RoninEngine *engine);
+// Held state reflects events polled for this window. Pressed and Released flag
+// transitions since BeginFrame. Both may be true for a tap within one frame.
+// Key repeat adds no press. Focus loss releases held inputs. Invalid controls return false.
 bool roninIsKeyDown(const RoninEngine *engine, SDL_Scancode key);
+bool roninIsKeyUp(const RoninEngine *engine, SDL_Scancode key);
+bool roninIsKeyPressed(const RoninEngine *engine, SDL_Scancode key);
+bool roninIsKeyReleased(const RoninEngine *engine, SDL_Scancode key);
 bool roninIsMouseButtonDown(const RoninEngine *engine, uint8_t button);
+bool roninIsMouseButtonUp(const RoninEngine *engine, uint8_t button);
+bool roninIsMouseButtonPressed(const RoninEngine *engine, uint8_t button);
+bool roninIsMouseButtonReleased(const RoninEngine *engine, uint8_t button);
+// Positions use a top-left origin. Mouse deltas are accumulated relative window
+// pixels and wheel units for this frame. Output pointers may be NULL.
 void roninGetMousePosition(const RoninEngine *engine, int *x, int *y);
+void roninGetMouseDelta(const RoninEngine *engine, int *x, int *y);
+void roninGetMouseWheelDelta(const RoninEngine *engine, float *x, float *y);
+void roninGetMouseRenderPosition(const RoninEngine *engine, int *x, int *y);
 bool roninSetRelativeMouseModeEnabled(RoninEngine *engine, bool enabled);
 
 // Loads Wavefront OBJ models and images supported by stb_image. NULL reports failure.

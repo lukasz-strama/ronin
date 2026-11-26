@@ -6,8 +6,10 @@
 #include "graphics/render.h"
 
 #include <float.h>
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define PI 3.14159265358979323846f
 
@@ -47,6 +49,13 @@ struct RoninEngine
     uint64_t previous_frame_counter;
     uint64_t counter_frequency;
     float frame_delta_time;
+    bool keys_down[SDL_NUM_SCANCODES];
+    bool keys_pressed[SDL_NUM_SCANCODES];
+    bool keys_released[SDL_NUM_SCANCODES];
+    uint32_t mouse_down, mouse_pressed, mouse_released;
+    int mouse_x, mouse_y;
+    int mouse_delta_x, mouse_delta_y;
+    float wheel_x, wheel_y;
     bool frame_started;
     bool window_open;
     bool frustum_culling;
@@ -193,6 +202,7 @@ RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration)
     engine->counter_frequency = SDL_GetPerformanceFrequency();
     engine->vertical_sync = configuration->verticalSyncEnabled;
     engine->window_open = true;
+    SDL_GetMouseState(&engine->mouse_x, &engine->mouse_y);
     return engine;
 
 sdl_failure:
@@ -287,6 +297,14 @@ void roninBeginFrame(RoninEngine *engine)
         (float)((double)(now - engine->previous_frame_counter) / (double)engine->counter_frequency) : 0.0f;
     engine->previous_frame_counter = now;
     engine->frame_started = true;
+    memset(engine->keys_pressed, 0, sizeof(engine->keys_pressed));
+    memset(engine->keys_released, 0, sizeof(engine->keys_released));
+    engine->mouse_pressed = 0;
+    engine->mouse_released = 0;
+    engine->mouse_delta_x = 0;
+    engine->mouse_delta_y = 0;
+    engine->wheel_x = 0.0f;
+    engine->wheel_y = 0.0f;
 }
 
 float roninGetFrameDeltaTime(const RoninEngine *engine)
@@ -294,15 +312,109 @@ float roninGetFrameDeltaTime(const RoninEngine *engine)
     return engine->frame_delta_time;
 }
 
+static bool valid_scancode(SDL_Scancode key)
+{
+    return key > SDL_SCANCODE_UNKNOWN && (unsigned)key < SDL_NUM_SCANCODES;
+}
+
+static uint32_t mouse_button_mask(uint8_t button)
+{
+    return button > 0 && button <= 32 ? (uint32_t)1 << (button - 1) : 0;
+}
+
+static int clamp_to_int(int64_t value)
+{
+    if (value > INT_MAX)
+        return INT_MAX;
+    if (value < INT_MIN)
+        return INT_MIN;
+    return (int)value;
+}
+
+static void release_held_input(RoninEngine *engine)
+{
+    for (int i = 0; i < SDL_NUM_SCANCODES; i++)
+    {
+        engine->keys_released[i] |= engine->keys_down[i];
+        engine->keys_down[i] = false;
+    }
+    engine->mouse_released |= engine->mouse_down;
+    engine->mouse_down = 0;
+}
+
 bool roninPollInputEvent(RoninEngine *engine, SDL_Event *event)
 {
     if (!event || !SDL_PollEvent(event))
         return false;
 
-    if (event->type == SDL_QUIT ||
-        (event->type == SDL_WINDOWEVENT && event->window.event == SDL_WINDOWEVENT_CLOSE &&
-         event->window.windowID == SDL_GetWindowID(engine->window)))
+    Uint32 window_id = SDL_GetWindowID(engine->window);
+    switch (event->type)
+    {
+    case SDL_QUIT:
         engine->window_open = false;
+        break;
+    case SDL_WINDOWEVENT:
+        if (event->window.windowID == window_id)
+        {
+            if (event->window.event == SDL_WINDOWEVENT_CLOSE)
+                engine->window_open = false;
+            if (event->window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+                release_held_input(engine);
+        }
+        break;
+    case SDL_KEYDOWN:
+    case SDL_KEYUP:
+        if (event->key.windowID == window_id && valid_scancode(event->key.keysym.scancode))
+        {
+            SDL_Scancode key = event->key.keysym.scancode;
+            bool down = event->type == SDL_KEYDOWN;
+            if (down && !engine->keys_down[key] && !event->key.repeat)
+                engine->keys_pressed[key] = true;
+            if (!down && engine->keys_down[key])
+                engine->keys_released[key] = true;
+            engine->keys_down[key] = down;
+        }
+        break;
+    case SDL_MOUSEBUTTONDOWN:
+    case SDL_MOUSEBUTTONUP:
+        if (event->button.windowID == window_id)
+        {
+            uint32_t bit = mouse_button_mask(event->button.button);
+            if (event->type == SDL_MOUSEBUTTONDOWN)
+            {
+                engine->mouse_pressed |= bit & ~engine->mouse_down;
+                engine->mouse_down |= bit;
+            }
+            else
+            {
+                engine->mouse_released |= bit & engine->mouse_down;
+                engine->mouse_down &= ~bit;
+            }
+            engine->mouse_x = event->button.x;
+            engine->mouse_y = event->button.y;
+        }
+        break;
+    case SDL_MOUSEMOTION:
+        if (event->motion.windowID == window_id)
+        {
+            engine->mouse_x = event->motion.x;
+            engine->mouse_y = event->motion.y;
+            engine->mouse_delta_x = clamp_to_int((int64_t)engine->mouse_delta_x + event->motion.xrel);
+            engine->mouse_delta_y = clamp_to_int((int64_t)engine->mouse_delta_y + event->motion.yrel);
+        }
+        break;
+    case SDL_MOUSEWHEEL:
+        if (event->wheel.windowID == window_id)
+        {
+            // Integer values also support SDL events supplied without precise deltas.
+            float x = event->wheel.preciseX != 0.0f ? event->wheel.preciseX : (float)event->wheel.x;
+            float y = event->wheel.preciseY != 0.0f ? event->wheel.preciseY : (float)event->wheel.y;
+            float direction = event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
+            engine->wheel_x += x * direction;
+            engine->wheel_y += y * direction;
+        }
+        break;
+    }
     return true;
 }
 
@@ -322,21 +434,77 @@ void roninPollInputEvents(RoninEngine *engine)
 
 bool roninIsKeyDown(const RoninEngine *engine, SDL_Scancode key)
 {
-    int count;
-    const Uint8 *keys = SDL_GetKeyboardState(&count);
-    return roninIsWindowFocused(engine) && key > SDL_SCANCODE_UNKNOWN && (unsigned)key < (unsigned)count && keys[key];
+    return valid_scancode(key) && engine->keys_down[key];
+}
+
+bool roninIsKeyUp(const RoninEngine *engine, SDL_Scancode key)
+{
+    return valid_scancode(key) && !engine->keys_down[key];
+}
+
+bool roninIsKeyPressed(const RoninEngine *engine, SDL_Scancode key)
+{
+    return valid_scancode(key) && engine->keys_pressed[key];
+}
+
+bool roninIsKeyReleased(const RoninEngine *engine, SDL_Scancode key)
+{
+    return valid_scancode(key) && engine->keys_released[key];
 }
 
 bool roninIsMouseButtonDown(const RoninEngine *engine, uint8_t button)
 {
-    return SDL_GetMouseFocus() == engine->window && button > 0 && button <= 32 &&
-           (SDL_GetMouseState(NULL, NULL) & ((Uint32)1 << (button - 1))) != 0;
+    return (engine->mouse_down & mouse_button_mask(button)) != 0;
+}
+
+bool roninIsMouseButtonUp(const RoninEngine *engine, uint8_t button)
+{
+    uint32_t mask = mouse_button_mask(button);
+    return mask != 0 && (engine->mouse_down & mask) == 0;
+}
+
+bool roninIsMouseButtonPressed(const RoninEngine *engine, uint8_t button)
+{
+    return (engine->mouse_pressed & mouse_button_mask(button)) != 0;
+}
+
+bool roninIsMouseButtonReleased(const RoninEngine *engine, uint8_t button)
+{
+    return (engine->mouse_released & mouse_button_mask(button)) != 0;
 }
 
 void roninGetMousePosition(const RoninEngine *engine, int *x, int *y)
 {
-    (void)engine;
-    SDL_GetMouseState(x, y);
+    if (x)
+        *x = engine->mouse_x;
+    if (y)
+        *y = engine->mouse_y;
+}
+
+void roninGetMouseDelta(const RoninEngine *engine, int *x, int *y)
+{
+    if (x)
+        *x = engine->mouse_delta_x;
+    if (y)
+        *y = engine->mouse_delta_y;
+}
+
+void roninGetMouseWheelDelta(const RoninEngine *engine, float *x, float *y)
+{
+    if (x)
+        *x = engine->wheel_x;
+    if (y)
+        *y = engine->wheel_y;
+}
+
+void roninGetMouseRenderPosition(const RoninEngine *engine, int *x, int *y)
+{
+    int width, height;
+    roninGetWindowSize(engine, &width, &height);
+    if (x)
+        *x = width > 0 ? clamp_to_int((int64_t)engine->mouse_x * RENDER_WIDTH / width) : 0;
+    if (y)
+        *y = height > 0 ? clamp_to_int((int64_t)engine->mouse_y * RENDER_HEIGHT / height) : 0;
 }
 
 bool roninSetRelativeMouseModeEnabled(RoninEngine *engine, bool enabled)
