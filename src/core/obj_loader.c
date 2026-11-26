@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <limits.h>
 #include <float.h>
 #include <math.h>
 
@@ -11,8 +13,9 @@
 
 // Read an entire file into a heap-allocated buffer.
 // Returns NULL on failure. Caller must free() the result.
-static char *obj_read_file(const char *path, long *out_size)
+static char *obj_read_file(const char *path, long *out_size, bool *allocation_failed)
 {
+    *allocation_failed = false;
     FILE *fp = fopen(path, "r");
     if (!fp)
     {
@@ -31,9 +34,12 @@ static char *obj_read_file(const char *path, long *out_size)
         return NULL;
     }
 
-    char *buffer = (char *)malloc(size + 1);
+    char *buffer = NULL;
+    if ((uintmax_t)size < SIZE_MAX)
+        buffer = malloc((size_t)size + 1);
     if (!buffer)
     {
+        *allocation_failed = true;
         LOG_ERROR("Failed to allocate %ld bytes for file: %s", size, path);
         fclose(fp);
         return NULL;
@@ -50,17 +56,35 @@ static char *obj_read_file(const char *path, long *out_size)
 }
 
 // Grow a dynamic array when capacity is reached
-static void *obj_grow(void *ptr, int *cap, int elem_size)
+static void *obj_grow(void *ptr, int *cap, size_t elem_size)
 {
+    if (*cap > INT_MAX / 2 || (size_t)*cap > SIZE_MAX / elem_size / 2)
+    {
+        LOG_ERROR("OBJ buffer capacity overflow");
+        return NULL;
+    }
     int new_cap = (*cap) * 2;
-    void *new_ptr = realloc(ptr, new_cap * elem_size);
+    void *new_ptr = realloc(ptr, (size_t)new_cap * elem_size);
     if (!new_ptr)
     {
         LOG_ERROR("Failed to grow buffer from %d to %d elements", *cap, new_cap);
-        return ptr;
+        return NULL;
     }
     *cap = new_cap;
     return new_ptr;
+}
+
+static int obj_parse_index(const char **token)
+{
+    char *end;
+    errno = 0;
+    long index = strtol(*token, &end, 10);
+    if (end == *token || errno == ERANGE || index <= 0 || index > INT_MAX ||
+        (*end != '\0' && *end != '/' && *end != '\r'))
+        return -1;
+
+    *token = end;
+    return (int)index - 1;
 }
 
 // Parse a face index group: "v", "v/vt", "v/vt/vn", or "v//vn"
@@ -68,31 +92,21 @@ static void *obj_grow(void *ptr, int *cap, int elem_size)
 // Missing components are set to -1.
 static void obj_parse_face_index(const char *token, int *vi, int *ti, int *ni)
 {
-    *vi = -1;
+    *vi = obj_parse_index(&token);
     *ti = -1;
     *ni = -1;
 
-    // v
-    *vi = atoi(token) - 1;
-
-    const char *slash1 = strchr(token, '/');
-    if (!slash1)
+    if (*vi < 0 || *token != '/')
         return;
 
-    // v/vt or v//vn
-    slash1++;
-    if (*slash1 != '/')
+    token++;
+    const char *normal = strchr(token, '/');
+    *ti = obj_parse_index(&token);
+    if (normal)
     {
-        *ti = atoi(slash1) - 1;
+        normal++;
+        *ni = obj_parse_index(&normal);
     }
-
-    const char *slash2 = strchr(slash1, '/');
-    if (!slash2)
-        return;
-
-    // vn
-    slash2++;
-    *ni = atoi(slash2) - 1;
 }
 
 // Extract directory portion of a file path into dir_buf
@@ -130,12 +144,12 @@ static int obj_load_mtl(OBJMesh *mesh, const char *mtl_path, const char *dir)
     char full_path[512];
     snprintf(full_path, sizeof(full_path), "%s%s", dir, mtl_path);
 
-    long mtl_size = 0;
-    char *mtl_data = obj_read_file(full_path, &mtl_size);
+    bool allocation_failed;
+    char *mtl_data = obj_read_file(full_path, NULL, &allocation_failed);
     if (!mtl_data)
     {
         LOG_WARN("Cannot open MTL file: %s", full_path);
-        return 1;
+        return allocation_failed ? 1 : 0;
     }
 
     OBJMaterial *cur = NULL;
@@ -150,7 +164,7 @@ static int obj_load_mtl(OBJMesh *mesh, const char *mtl_path, const char *dir)
             line++;
 
         // Remove trailing whitespace/carriage return
-        int len = (int)strlen(line);
+        size_t len = strlen(line);
         while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' '))
             line[--len] = '\0';
 
@@ -190,7 +204,7 @@ static int obj_load_mtl(OBJMesh *mesh, const char *mtl_path, const char *dir)
 
 // Load all referenced textures from parsed materials.
 // Sets texture_id on each material that has a valid diffuse map.
-static void obj_load_textures(OBJMesh *mesh, const char *dir)
+static int obj_load_textures(OBJMesh *mesh, const char *dir)
 {
     // Count how many materials have a diffuse map
     int tex_needed = 0;
@@ -201,13 +215,13 @@ static void obj_load_textures(OBJMesh *mesh, const char *dir)
     }
 
     if (tex_needed == 0)
-        return;
+        return 0;
 
     mesh->textures = (Texture *)calloc(tex_needed, sizeof(Texture));
     if (!mesh->textures)
     {
         LOG_ERROR("Failed to allocate %d textures", tex_needed);
-        return;
+        return 1;
     }
 
     int loaded = 0;
@@ -233,6 +247,7 @@ static void obj_load_textures(OBJMesh *mesh, const char *dir)
 
     mesh->texture_count = loaded;
     LOG_INFO("Loaded %d/%d textures", loaded, tex_needed);
+    return 0;
 }
 
 // Find material index by name, returns -1 if not found
@@ -251,7 +266,8 @@ int obj_load(OBJMesh *mesh, const char *path)
     memset(mesh, 0, sizeof(*mesh));
 
     long file_size = 0;
-    char *file_data = obj_read_file(path, &file_size);
+    bool allocation_failed;
+    char *file_data = obj_read_file(path, &file_size, &allocation_failed);
     if (!file_data)
         return 1;
 
@@ -279,19 +295,13 @@ int obj_load(OBJMesh *mesh, const char *path)
     if (!positions || !normals || !texcoords || !out_verts || !out_faces)
     {
         LOG_ERROR("Failed to allocate OBJ parse buffers");
-        free(file_data);
-        free(positions);
-        free(normals);
-        free(texcoords);
-        free(out_verts);
-        free(out_faces);
-        return 1;
+        goto fail;
     }
 
     int out_vert_count = 0;
     int current_material = -1; // Active material index
 
-    // First pass: scan for mtllib to load materials and textures before parsing faces
+    // First pass: load materials before parsing faces
     {
         char *scan = file_data;
         while (scan && *scan)
@@ -306,11 +316,9 @@ int obj_load(OBJMesh *mesh, const char *path)
             if (strncmp(scan, "mtllib ", 7) == 0)
             {
                 char mtl_name[256];
-                if (sscanf(scan + 7, "%255s", mtl_name) == 1)
-                {
-                    obj_load_mtl(mesh, mtl_name, obj_dir);
-                    obj_load_textures(mesh, obj_dir);
-                }
+                if (sscanf(scan + 7, "%255s", mtl_name) == 1 &&
+                    obj_load_mtl(mesh, mtl_name, obj_dir) != 0)
+                    goto fail;
             }
 
             if (eol)
@@ -324,6 +332,8 @@ int obj_load(OBJMesh *mesh, const char *path)
             }
         }
     }
+    if (obj_load_textures(mesh, obj_dir) != 0)
+        goto fail;
 
     // Parse line by line
     char *line = file_data;
@@ -344,7 +354,12 @@ int obj_load(OBJMesh *mesh, const char *path)
             Vec3 p = {0};
             sscanf(line + 2, "%f %f %f", &p.x, &p.y, &p.z);
             if (v_count >= v_cap)
-                positions = (Vec3 *)obj_grow(positions, &v_cap, sizeof(Vec3));
+            {
+                Vec3 *grown = obj_grow(positions, &v_cap, sizeof(*positions));
+                if (!grown)
+                    goto fail;
+                positions = grown;
+            }
             positions[v_count++] = p;
         }
         else if (strncmp(line, "vt ", 3) == 0)
@@ -354,10 +369,13 @@ int obj_load(OBJMesh *mesh, const char *path)
             sscanf(line + 3, "%f %f", &u, &v);
             if (vt_count >= vt_cap)
             {
-                texcoords = (float *)obj_grow(texcoords, &vt_cap, 2 * sizeof(float));
+                float *grown = obj_grow(texcoords, &vt_cap, 2 * sizeof(*texcoords));
+                if (!grown)
+                    goto fail;
+                texcoords = grown;
             }
-            texcoords[vt_count * 2 + 0] = u;
-            texcoords[vt_count * 2 + 1] = v;
+            texcoords[(size_t)vt_count * 2] = u;
+            texcoords[(size_t)vt_count * 2 + 1] = v;
             vt_count++;
         }
         else if (strncmp(line, "vn ", 3) == 0)
@@ -366,7 +384,12 @@ int obj_load(OBJMesh *mesh, const char *path)
             Vec3 n = {0};
             sscanf(line + 3, "%f %f %f", &n.x, &n.y, &n.z);
             if (vn_count >= vn_cap)
-                normals = (Vec3 *)obj_grow(normals, &vn_cap, sizeof(Vec3));
+            {
+                Vec3 *grown = obj_grow(normals, &vn_cap, sizeof(*normals));
+                if (!grown)
+                    goto fail;
+                normals = grown;
+            }
             normals[vn_count++] = n;
         }
         else if (strncmp(line, "usemtl ", 7) == 0)
@@ -384,12 +407,12 @@ int obj_load(OBJMesh *mesh, const char *path)
 
             while (*tok && token_count < 64)
             {
-                while (*tok == ' ')
+                while (*tok == ' ' || *tok == '\t')
                     tok++;
-                if (*tok == '\0')
+                if (*tok == '\0' || *tok == '#')
                     break;
                 tokens[token_count++] = tok;
-                while (*tok && *tok != ' ')
+                while (*tok && *tok != ' ' && *tok != '\t')
                     tok++;
                 if (*tok)
                     *tok++ = '\0';
@@ -422,15 +445,19 @@ int obj_load(OBJMesh *mesh, const char *path)
                 obj_parse_face_index(tokens[i + 1], &vi2, &ti2, &ni2);
 
                 // Grow output arrays if needed
-                while (out_vert_count + 3 > out_cap)
+                if (out_cap - out_vert_count < 3)
                 {
-                    out_verts = (OBJVertex *)obj_grow(out_verts, &out_cap, sizeof(OBJVertex));
+                    OBJVertex *grown = obj_grow(out_verts, &out_cap, sizeof(*out_verts));
+                    if (!grown)
+                        goto fail;
+                    out_verts = grown;
                 }
-                while (f_count >= f_cap)
+                if (f_count >= f_cap)
                 {
-                    int old_cap = f_cap;
-                    out_faces = (OBJFace *)obj_grow(out_faces, &f_cap, sizeof(OBJFace));
-                    (void)old_cap;
+                    OBJFace *grown = obj_grow(out_faces, &f_cap, sizeof(*out_faces));
+                    if (!grown)
+                        goto fail;
+                    out_faces = grown;
                 }
 
                 // Unroll vertex 0
@@ -444,16 +471,13 @@ int obj_load(OBJMesh *mesh, const char *path)
                 {
                     OBJVertex ov = {0};
 
-                    if (indices[k] >= 0 && indices[k] < v_count)
-                        ov.position = positions[indices[k]];
-
                     if (norm_idx[k] >= 0 && norm_idx[k] < vn_count)
                         ov.normal = normals[norm_idx[k]];
 
                     if (tex_idx[k] >= 0 && tex_idx[k] < vt_count)
                     {
-                        ov.u = texcoords[tex_idx[k] * 2 + 0];
-                        ov.v = texcoords[tex_idx[k] * 2 + 1];
+                        ov.u = texcoords[(size_t)tex_idx[k] * 2];
+                        ov.v = texcoords[(size_t)tex_idx[k] * 2 + 1];
                     }
 
                     ov.pos_index = indices[k];
@@ -473,16 +497,40 @@ int obj_load(OBJMesh *mesh, const char *path)
         line = eol ? eol + 1 : NULL;
     }
 
-    // Shrink to fit
-    OBJVertex *shrunk_verts = (OBJVertex *)realloc(out_verts, out_vert_count * sizeof(OBJVertex));
-    OBJFace *shrunk_faces = (OBJFace *)realloc(out_faces, f_count * sizeof(OBJFace));
+    // Resolve and validate position indices before exposing them to the cache.
+    for (int i = 0; i < out_vert_count; i++)
+    {
+        int index = out_verts[i].pos_index;
+        if (index < 0 || index >= v_count)
+        {
+            LOG_ERROR("Invalid OBJ position index in face %d: %s", i / 3 + 1, path);
+            goto fail;
+        }
+        out_verts[i].position = positions[index];
+    }
+
+    if (v_count > 0)
+    {
+        if ((size_t)v_count <= SIZE_MAX / sizeof(*mesh->cache))
+            mesh->cache = calloc((size_t)v_count, sizeof(*mesh->cache));
+        if (!mesh->cache)
+        {
+            LOG_ERROR("Failed to allocate OBJ transform cache");
+            goto fail;
+        }
+    }
+
+    // Shrinking is optional. Keep the original allocation if it fails.
+    OBJVertex *shrunk_verts = out_vert_count > 0 ?
+        realloc(out_verts, (size_t)out_vert_count * sizeof(*out_verts)) : NULL;
+    OBJFace *shrunk_faces = f_count > 0 ?
+        realloc(out_faces, (size_t)f_count * sizeof(*out_faces)) : NULL;
 
     mesh->vertices = shrunk_verts ? shrunk_verts : out_verts;
     mesh->faces = shrunk_faces ? shrunk_faces : out_faces;
     mesh->vertex_count = out_vert_count;
     mesh->face_count = f_count;
     mesh->position_count = v_count;
-    mesh->cache = (TransformCache *)calloc(v_count, sizeof(TransformCache));
 
     // Compute AABB from all vertex positions
     mesh->bounds.min = (Vec3){FLT_MAX, FLT_MAX, FLT_MAX};
@@ -531,6 +579,16 @@ int obj_load(OBJMesh *mesh, const char *path)
     free(file_data);
 
     return 0;
+
+fail:
+    free(positions);
+    free(normals);
+    free(texcoords);
+    free(out_verts);
+    free(out_faces);
+    free(file_data);
+    obj_mesh_free(mesh);
+    return 1;
 }
 
 void obj_mesh_free(OBJMesh *mesh)
