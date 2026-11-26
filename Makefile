@@ -10,7 +10,7 @@ CFLAGS += -I src
 
 TARGET  = engine
 
-SRC     = src/core/main.c \
+SRC     = src/ronin.c \
           src/core/log.c \
           src/core/camera.c \
           src/core/obj_loader.c \
@@ -33,10 +33,12 @@ OBJ     = $(patsubst src/%.c,$(OBJDIR)/%.o,$(SRC))
 STB_IMAGE_URL = https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
 STB_IMAGE_DEST = src/graphics/stb_image.h
 
+DEMO_OBJ = $(OBJDIR)/examples/demo.o
+
 all: $(STB_IMAGE_DEST) $(TARGET)
 
-$(TARGET): $(OBJ)
-	$(CC) $(OBJ) -o $(TARGET) $(LDFLAGS)
+$(TARGET): $(DEMO_OBJ) $(OBJ)
+	$(CC) $^ -o $(TARGET) $(LDFLAGS)
 
 $(STB_IMAGE_DEST):
 	@echo "Downloading stb_image.h..."
@@ -54,23 +56,27 @@ $(OBJDIR)/%.o: src/%.c $(STB_IMAGE_DEST) Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
+$(DEMO_OBJ): examples/demo.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
 clean:
 	rm -rf $(OBJDIR) $(TARGET)
 
 run: $(TARGET)
 	./$(TARGET)
 
-$(OBJDIR)/test_floor_culling: tests/test_floor_culling.c $(filter-out $(OBJDIR)/core/main.o,$(OBJ))
+$(OBJDIR)/test_floor_culling: tests/test_floor_culling.c $(OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(OBJDIR)/test_threaded_render: tests/test_threaded_render.c $(filter-out $(OBJDIR)/core/main.o,$(OBJ))
+$(OBJDIR)/test_threaded_render: tests/test_threaded_render.c $(OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 test: $(OBJDIR)/test_floor_culling $(OBJDIR)/test_threaded_render
 	./$(OBJDIR)/test_floor_culling
 	./$(OBJDIR)/test_threaded_render
 
-$(OBJDIR)/bench_render: tests/bench_render.c $(filter-out $(OBJDIR)/core/main.o,$(OBJ))
+$(OBJDIR)/bench_render: tests/bench_render.c $(OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 bench: $(OBJDIR)/bench_render
@@ -78,6 +84,6 @@ bench: $(OBJDIR)/bench_render
 	./$(OBJDIR)/bench_render fc4
 	./$(OBJDIR)/bench_render curvedm
 
--include $(OBJ:.o=.d)
+-include $(OBJ:.o=.d) $(DEMO_OBJ:.o=.d)
 
 .PHONY: all clean run test bench

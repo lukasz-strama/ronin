@@ -167,6 +167,165 @@ void console_draw(const Console *con, const Font *font)
     }
 }
 
+static int load_demo_map(const char *path, CommandContext *ctx)
+{
+    if (!roninLoadWorldGeometryFromFile(ctx->engine, path))
+        return 1;
+
+    // Keep slot zero reserved for the map in the demo's numeric entity commands.
+    memset(ctx->scene->entities, 0, sizeof(ctx->scene->entities));
+    ctx->scene->count = 1;
+    ctx->scene->entities[0].chunked = true;
+    memset(ctx->hit_timers, 0, MAX_ENTITIES * sizeof(*ctx->hit_timers));
+    *ctx->selected_entity = -1;
+    ctx->camera->collider_count = 0;
+    ctx->camera->fly_mode = false;
+    ctx->camera->position = (Vec3){0, 2, -5};
+    ctx->camera->yaw = 0;
+    ctx->camera->pitch = 0;
+    camera_update_vectors(ctx->camera);
+    snprintf(ctx->current_map_path, LEVEL_MESH_PATH_MAX, "%s", path);
+    return 0;
+}
+
+static int load_demo_level(const char *path, CommandContext *ctx)
+{
+    Scene *scene = ctx->scene;
+    Camera *camera = ctx->camera;
+    OBJMesh *teapot = ctx->teapot;
+    Mesh *cube_mesh = ctx->cube_mesh;
+    LevelData data;
+    if (level_parse(path, &data) != 0)
+        return 1;
+
+    if (data.has_mesh)
+    {
+        if (load_demo_map(data.mesh_path, ctx) != 0)
+            return 1;
+    }
+    else
+    {
+        // Keep static scenery when a level supplies only entity definitions.
+        for (int i = 0; i < scene->count; i++)
+        {
+            if (scene->entities[i].pickable)
+                scene->entities[i].active = false;
+        }
+    }
+
+    // Spawn entities from definitions
+    for (int i = 0; i < data.entity_count; i++)
+    {
+        EntityDef *def = &data.entities[i];
+        Vec3 pos = {def->x, def->y, def->z};
+
+        if (strcmp(def->type, "player_start") == 0)
+        {
+            camera->position = pos;
+            camera->yaw = def->rot_y * (3.14159265f / 180.0f);
+            camera_update_vectors(camera);
+            LOG_INFO("Player start at (%.1f, %.1f, %.1f)", pos.x, pos.y, pos.z);
+        }
+        else if (strcmp(def->type, "teapot") == 0)
+        {
+            if (teapot)
+            {
+                int idx = scene_add_obj(scene, teapot, pos, 0.4f);
+                if (idx >= 0)
+                {
+                    scene_set_rotation_speed(scene, idx, (Vec3){0, 0.8f, 0});
+                    camera_add_collider(camera, entity_get_world_aabb(&scene->entities[idx]));
+                }
+            }
+        }
+        else if (strcmp(def->type, "cube") == 0)
+        {
+            if (cube_mesh)
+            {
+                int idx = scene_add_mesh(scene, cube_mesh, pos, 1.0f);
+                if (idx >= 0)
+                {
+                    scene_set_rotation_speed(scene, idx, (Vec3){0, 0.8f, 0});
+                    camera_add_collider(camera, entity_get_world_aabb(&scene->entities[idx]));
+                }
+            }
+        }
+        else if (strcmp(def->type, "light_point") == 0)
+        {
+            LOG_INFO("Light point at (%.1f, %.1f, %.1f) - not implemented yet",
+                     pos.x, pos.y, pos.z);
+        }
+        else
+        {
+            LOG_WARN("Unknown entity type: %s", def->type);
+        }
+    }
+
+    LOG_INFO("Level loaded: %s", path);
+    return 0;
+}
+
+static int save_demo_level(const char *path, const Scene *scene, const Camera *camera,
+               const char *map_path)
+{
+    FILE *fp = fopen(path, "w");
+    if (!fp)
+    {
+        LOG_ERROR("Failed to open file for writing: %s", path);
+        return 1;
+    }
+
+    fprintf(fp, "# Level saved by engine\n\n");
+
+    // Save map path if set
+    if (map_path && map_path[0] != '\0')
+    {
+        fprintf(fp, "mesh %s\n\n", map_path);
+    }
+
+    // Save camera position and rotation
+    if (camera)
+    {
+        fprintf(fp, "# Camera format: player_start <x> <y> <z> <yaw>\n");
+        fprintf(fp, "player_start  %.2f  %.2f  %.2f   %.2f\n\n",
+                camera->position.x, camera->position.y, camera->position.z,
+                camera->yaw * (180.0f / 3.14159265f));
+    }
+
+    fprintf(fp, "# Entity format: entity <type> <x> <y> <z> <rot_y>\n");
+
+    int saved = 0;
+    for (int i = 0; i < scene->count; i++)
+    {
+        const Entity *ent = &scene->entities[i];
+        if (!ent->active || !ent->pickable)
+            continue;
+
+        const char *type_str = NULL;
+        if (ent->type == ENTITY_OBJ_MESH)
+        {
+            type_str = "teapot";
+        }
+        else if (ent->type == ENTITY_MESH && ent->render_mode == RENDER_FLAT_SHADED)
+        {
+            type_str = "cube";
+        }
+
+        if (type_str)
+        {
+            fprintf(fp, "entity %s  %.2f  %.2f  %.2f   %.1f\n",
+                    type_str,
+                    ent->position.x, ent->position.y, ent->position.z,
+                    ent->rotation.y * (180.0f / 3.14159265f));
+            saved++;
+        }
+    }
+
+    fclose(fp);
+    LOG_INFO("Level saved: %s (%d entities)", path, saved);
+    return 0;
+}
+
 static bool parse_dimension(const char *token, int *dimension)
 {
     char *end;
@@ -355,26 +514,15 @@ void console_execute(Console *con, CommandContext *ctx)
         char *ext = strrchr(tokens[1], '.');
         if (ext && strcmp(ext, ".lvl") == 0)
         {
-            if (level_load(tokens[1], ctx->scene, ctx->camera,
-                           ctx->teapot, ctx->cube_mesh,
-                           ctx->loaded_map, ctx->collision_grid,
-                           ctx->chunk_grid,
-                           ctx->current_map_path) == 0)
+            if (load_demo_level(tokens[1], ctx) == 0)
                 console_log(con, "Loaded level: %s", tokens[1]);
             else
                 console_log(con, "ERROR loading level: %s", tokens[1]);
         }
         else if (ext && strcmp(ext, ".obj") == 0)
         {
-            if (level_load_map(tokens[1], ctx->scene, ctx->camera,
-                               ctx->loaded_map, ctx->collision_grid,
-                               ctx->chunk_grid) == 0)
+            if (load_demo_map(tokens[1], ctx) == 0)
             {
-                if (ctx->current_map_path)
-                {
-                    strncpy(ctx->current_map_path, tokens[1], 255);
-                    ctx->current_map_path[255] = '\0';
-                }
                 console_log(con, "Loaded map: %s", tokens[1]);
             }
             else
@@ -388,11 +536,7 @@ void console_execute(Console *con, CommandContext *ctx)
     // --- load_level <filename> ---
     else if (strcmp(tokens[0], "load_level") == 0 && ntokens >= 2)
     {
-        if (level_load(tokens[1], ctx->scene, ctx->camera,
-                       ctx->teapot, ctx->cube_mesh,
-                       ctx->loaded_map, ctx->collision_grid,
-                       ctx->chunk_grid,
-                       ctx->current_map_path) == 0)
+        if (load_demo_level(tokens[1], ctx) == 0)
         {
             console_log(con, "Loaded: %s", tokens[1]);
         }
@@ -404,7 +548,7 @@ void console_execute(Console *con, CommandContext *ctx)
     // --- save_level <filename> ---
     else if (strcmp(tokens[0], "save_level") == 0 && ntokens >= 2)
     {
-        if (level_save(tokens[1], ctx->scene, ctx->camera,
+        if (save_demo_level(tokens[1], ctx->scene, ctx->camera,
                        ctx->current_map_path) == 0)
         {
             console_log(con, "Saved: %s", tokens[1]);
@@ -423,16 +567,8 @@ void console_execute(Console *con, CommandContext *ctx)
         {
             console_log(con, "ERROR: Use 'load_level' for .lvl files!");
         }
-        else if (level_load_map(tokens[1], ctx->scene, ctx->camera,
-                                ctx->loaded_map, ctx->collision_grid,
-                                ctx->chunk_grid) == 0)
+        else if (load_demo_map(tokens[1], ctx) == 0)
         {
-            // Track the loaded map path for save
-            if (ctx->current_map_path)
-            {
-                strncpy(ctx->current_map_path, tokens[1], 255);
-                ctx->current_map_path[255] = '\0';
-            }
             console_log(con, "Map loaded: %s", tokens[1]);
         }
         else

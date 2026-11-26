@@ -6,9 +6,8 @@
 #include "core/entity.h"
 #include "core/camera.h"
 #include "core/obj_loader.h"
-#include "core/collision_grid.h"
-#include "core/chunk.h"
 #include "graphics/mesh.h"
+#include "ronin.h"
 
 typedef enum
 {
@@ -51,9 +50,8 @@ typedef struct
     Camera *camera;
     OBJMesh *teapot;
     Mesh *cube_mesh;
-    OBJMesh *loaded_map;
-    CollisionGrid *collision_grid;
-    ChunkGrid *chunk_grid;
+    RoninEngine *engine;
+    float *hit_timers;
     char *current_map_path;
     bool *running;
     Console *console;

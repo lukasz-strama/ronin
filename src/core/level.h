@@ -1,11 +1,6 @@
 #ifndef LEVEL_H
 #define LEVEL_H
 
-#include "core/entity.h"
-#include "core/obj_loader.h"
-#include "core/camera.h"
-#include "core/collision_grid.h"
-#include "core/chunk.h"
 #include <stdbool.h>
 
 #define ENTITY_TYPE_MAX_LEN 32
@@ -27,22 +22,6 @@ typedef struct
     bool has_mesh;
 } LevelData;
 
-// Load a level file and populate the scene.
-// If the level has a mesh defined, it loads the map and collision grid.
-int level_load(const char *path, Scene *scene, Camera *camera,
-               OBJMesh *teapot, Mesh *cube_mesh,
-               OBJMesh *map_out, CollisionGrid *grid_out,
-               ChunkGrid *chunk_grid_out,
-               char *map_path_out);
-
-// Load an OBJ file as world geometry, clearing current scene.
-// The loaded mesh is stored in map_out for rendering.
-// The collision grid is built and assigned to camera.
-int level_load_map(const char *obj_path, Scene *scene, Camera *camera,
-                   OBJMesh *map_out, CollisionGrid *grid_out,
-                   ChunkGrid *chunk_grid_out);
-
-int level_save(const char *path, const Scene *scene, const Camera *camera,
-               const char *map_path);
+int level_parse(const char *path, LevelData *data);
 
 #endif

@@ -34,7 +34,6 @@ int scene_add_mesh(Scene *scene, Mesh *mesh, Vec3 position, float scale)
     ent->active = true;
     ent->pickable = true;
     ent->chunked = false;
-    ent->hit_timer = 0;
 
     return idx;
 }
@@ -62,7 +61,6 @@ int scene_add_obj(Scene *scene, OBJMesh *obj, Vec3 position, float scale)
     ent->active = true;
     ent->pickable = true;
     ent->chunked = false;
-    ent->hit_timer = 0;
 
     return idx;
 }
@@ -94,9 +92,6 @@ void scene_update(Scene *scene, float dt)
         ent->rotation.x += ent->rotation_speed.x * dt;
         ent->rotation.y += ent->rotation_speed.y * dt;
         ent->rotation.z += ent->rotation_speed.z * dt;
-
-        if (ent->hit_timer > 0)
-            ent->hit_timer -= dt;
     }
 }
 
