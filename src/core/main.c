@@ -811,6 +811,7 @@ int main(int argc, char *argv[])
     LOG_INFO("Shutting down...");
 
     threadpool_shutdown();
+    render_shutdown();
     chunk_grid_free(&chunk_grid);
     grid_free(&collision_grid);
     obj_mesh_free(&loaded_map);

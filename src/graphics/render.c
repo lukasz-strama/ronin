@@ -42,8 +42,6 @@ static uint32_t g_fog_color = 0xFF818181; // Grey
 static uint32_t g_skybox_top = 0xFF0000AA;    // Deep blue
 static uint32_t g_skybox_bottom = 0xFF808080; // Grey
 
-#define MAX_RENDER_CMDS 65536
-
 typedef struct
 {
     int x0, y0, x1, y1, x2, y2;
@@ -56,12 +54,13 @@ typedef struct
     bool textured;
 } RenderCmd;
 
-static RenderCmd g_cmd_buffer[MAX_RENDER_CMDS];
-static int g_cmd_count = 0;
+static RenderCmd *g_cmd_buffer = NULL;
+static size_t g_cmd_count = 0;
+static size_t g_cmd_capacity = 0;
 static bool g_threaded = false;
 
 #define MAX_BINNED_TILES 4096
-#define MAX_TILE_REFERENCES (MAX_RENDER_CMDS * 16)
+#define MAX_TILE_REFERENCES 1048576
 
 typedef struct {
     int first;
@@ -69,9 +68,45 @@ typedef struct {
 } TileBin;
 
 static TileBin g_tile_bins[MAX_BINNED_TILES];
-static int g_tile_commands[MAX_TILE_REFERENCES];
+static size_t g_tile_commands[MAX_TILE_REFERENCES];
 static bool g_tiles_binned = false;
 static int g_bin_columns = 0;
+
+static void draw_command(const RenderCmd *cmd, int x, int y, int w, int h);
+
+static void submit_command(const RenderCmd *cmd)
+{
+    if (g_cmd_count == g_cmd_capacity)
+    {
+        size_t max_capacity = SIZE_MAX / sizeof(*g_cmd_buffer);
+        size_t capacity = g_cmd_capacity > max_capacity / 2 ?
+            max_capacity : g_cmd_capacity * 2;
+        if (capacity == 0)
+            capacity = 1024;
+
+        RenderCmd *grown = NULL;
+        if (capacity > g_cmd_capacity && capacity <= max_capacity)
+            grown = realloc(g_cmd_buffer, capacity * sizeof(*g_cmd_buffer));
+        if (grown)
+        {
+            g_cmd_buffer = grown;
+            g_cmd_capacity = capacity;
+        }
+        else
+        {
+            // Drain older commands before reusing the buffer or drawing directly.
+            LOG_WARN("Failed to grow render command buffer, drawing with available storage");
+            render_flush_commands();
+            g_cmd_count = 0;
+            if (g_cmd_capacity == 0)
+            {
+                draw_command(cmd, 0, 0, RENDER_WIDTH, RENDER_HEIGHT);
+                return;
+            }
+        }
+    }
+    g_cmd_buffer[g_cmd_count++] = *cmd;
+}
 
 void render_set_fog(bool enabled, float start, float end, uint32_t color)
 {
@@ -331,24 +366,10 @@ void render_fill_triangle_z(
 {
     if (g_threaded && threadpool_is_active())
     {
-        if (g_cmd_count < MAX_RENDER_CMDS)
-        {
-            RenderCmd *cmd = &g_cmd_buffer[g_cmd_count++];
-            cmd->x0 = x0;
-            cmd->y0 = y0;
-            cmd->x1 = x1;
-            cmd->y1 = y1;
-            cmd->x2 = x2;
-            cmd->y2 = y2;
-            cmd->z0 = z0;
-            cmd->z1 = z1;
-            cmd->z2 = z2;
-            cmd->w0 = w0;
-            cmd->w1 = w1;
-            cmd->w2 = w2;
-            cmd->color = color;
-            cmd->textured = false;
-        }
+        submit_command(&(RenderCmd){
+            .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2,
+            .z0 = z0, .z1 = z1, .z2 = z2, .w0 = w0, .w1 = w1, .w2 = w2,
+            .color = color});
         return;
     }
 
@@ -620,31 +641,11 @@ void render_fill_triangle_textured(
 {
     if (g_threaded && threadpool_is_active())
     {
-        if (g_cmd_count < MAX_RENDER_CMDS)
-        {
-            RenderCmd *cmd = &g_cmd_buffer[g_cmd_count++];
-            cmd->x0 = x0;
-            cmd->y0 = y0;
-            cmd->x1 = x1;
-            cmd->y1 = y1;
-            cmd->x2 = x2;
-            cmd->y2 = y2;
-            cmd->z0 = z0;
-            cmd->z1 = z1;
-            cmd->z2 = z2;
-            cmd->w0 = w0_clip;
-            cmd->w1 = w1_clip;
-            cmd->w2 = w2_clip;
-            cmd->u0 = u0;
-            cmd->v0 = v0;
-            cmd->u1 = u1;
-            cmd->v1 = v1;
-            cmd->u2 = u2;
-            cmd->v2 = v2;
-            cmd->tex = tex;
-            cmd->light = light_intensity;
-            cmd->textured = true;
-        }
+        submit_command(&(RenderCmd){
+            .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2,
+            .z0 = z0, .z1 = z1, .z2 = z2, .w0 = w0_clip, .w1 = w1_clip, .w2 = w2_clip,
+            .u0 = u0, .v0 = v0, .u1 = u1, .v1 = v1, .u2 = u2, .v2 = v2,
+            .tex = tex, .light = light_intensity, .textured = true});
         return;
     }
 
@@ -997,25 +998,29 @@ static void tile_fill_textured(const RenderCmd *cmd,
     }
 }
 
+static void draw_command(const RenderCmd *cmd, int x, int y, int w, int h)
+{
+    if (cmd->textured)
+        tile_fill_textured(cmd, x, y, w, h);
+    else
+        tile_fill_z(cmd, x, y, w, h);
+}
+
 static void tile_rasterize(int tile_x, int tile_y, int tile_w, int tile_h,
                            void *userdata)
 {
     (void)userdata;
-    int first = 0;
-    int count = g_cmd_count;
+    size_t first = 0;
+    size_t count = g_cmd_count;
     if (g_tiles_binned) {
         const TileBin *bin = &g_tile_bins[(tile_y / TILE_SIZE) * g_bin_columns + tile_x / TILE_SIZE];
         first = bin->first;
         count = bin->count;
     }
-    for (int i = 0; i < count; i++)
+    for (size_t i = 0; i < count; i++)
     {
-        int index = g_tiles_binned ? g_tile_commands[first + i] : i;
-        const RenderCmd *cmd = &g_cmd_buffer[index];
-        if (cmd->textured)
-            tile_fill_textured(cmd, tile_x, tile_y, tile_w, tile_h);
-        else
-            tile_fill_z(cmd, tile_x, tile_y, tile_w, tile_h);
+        size_t index = g_tiles_binned ? g_tile_commands[first + i] : i;
+        draw_command(&g_cmd_buffer[index], tile_x, tile_y, tile_w, tile_h);
     }
 }
 
@@ -1035,6 +1040,14 @@ void render_begin_commands(void)
     g_cmd_count = 0;
 }
 
+void render_shutdown(void)
+{
+    free(g_cmd_buffer);
+    g_cmd_buffer = NULL;
+    g_cmd_capacity = 0;
+    g_cmd_count = 0;
+}
+
 static bool command_tile_bounds(const RenderCmd *cmd, int *x0, int *y0, int *x1, int *y1) {
     int min_x = min3(cmd->x0, cmd->x1, cmd->x2);
     int max_x = max3(cmd->x0, cmd->x1, cmd->x2);
@@ -1051,24 +1064,25 @@ static bool command_tile_bounds(const RenderCmd *cmd, int *x0, int *y0, int *x1,
 }
 
 static bool bin_commands(int tiles_x, int tiles_y) {
-    int total_tiles = tiles_x * tiles_y;
-    if (total_tiles > MAX_BINNED_TILES) {
+    if (tiles_x > MAX_BINNED_TILES / tiles_y) {
         return false;
     }
+    int total_tiles = tiles_x * tiles_y;
     for (int i = 0; i < total_tiles; i++) {
         g_tile_bins[i].count = 0;
     }
     int references = 0;
-    for (int i = 0; i < g_cmd_count; i++) {
+    for (size_t i = 0; i < g_cmd_count; i++) {
         int x0, y0, x1, y1;
         if (!command_tile_bounds(&g_cmd_buffer[i], &x0, &y0, &x1, &y1)) {
             continue;
         }
-        references += (x1 - x0 + 1) * (y1 - y0 + 1);
+        int command_references = (x1 - x0 + 1) * (y1 - y0 + 1);
         // Oversized frames retain the original rasterization path.
-        if (references > MAX_TILE_REFERENCES) {
+        if (command_references > MAX_TILE_REFERENCES - references) {
             return false;
         }
+        references += command_references;
         for (int y = y0; y <= y1; y++) {
             for (int x = x0; x <= x1; x++) {
                 g_tile_bins[y * tiles_x + x].count++;
@@ -1082,7 +1096,7 @@ static bool bin_commands(int tiles_x, int tiles_y) {
         g_tile_bins[i].count = 0;
     }
     // Preserve submission order so depth ties and shared edges render identically.
-    for (int i = 0; i < g_cmd_count; i++) {
+    for (size_t i = 0; i < g_cmd_count; i++) {
         int x0, y0, x1, y1;
         if (!command_tile_bounds(&g_cmd_buffer[i], &x0, &y0, &x1, &y1)) {
             continue;
@@ -1103,8 +1117,8 @@ void render_flush_commands(void)
     if (g_cmd_count == 0)
         return;
 
-    int tiles_x = (RENDER_WIDTH + TILE_SIZE - 1) / TILE_SIZE;
-    int tiles_y = (RENDER_HEIGHT + TILE_SIZE - 1) / TILE_SIZE;
+    int tiles_x = (RENDER_WIDTH - 1) / TILE_SIZE + 1;
+    int tiles_y = (RENDER_HEIGHT - 1) / TILE_SIZE + 1;
 
     g_tiles_binned = bin_commands(tiles_x, tiles_y);
     threadpool_dispatch(tiles_x, tiles_y, TILE_SIZE,
@@ -1112,7 +1126,7 @@ void render_flush_commands(void)
                         tile_rasterize, NULL);
 }
 
-int render_get_cmd_count(void)
+size_t render_get_cmd_count(void)
 {
     return g_cmd_count;
 }

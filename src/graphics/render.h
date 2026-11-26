@@ -1,6 +1,7 @@
 #ifndef RENDER_H
 #define RENDER_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "graphics/texture.h"
 #include "math/math.h"
@@ -59,7 +60,8 @@ void render_set_threaded(bool enabled);
 bool render_get_threaded(void);
 void render_begin_commands(void);
 void render_flush_commands(void);
-int render_get_cmd_count(void);
+size_t render_get_cmd_count(void);
+void render_shutdown(void);
 void render_draw_tile_debug(void);
 
 void render_set_resolution(int width, int height);
