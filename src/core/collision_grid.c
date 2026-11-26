@@ -349,7 +349,7 @@ bool grid_check_aabb(const CollisionGrid *grid, AABB box, Vec3 *push_out)
                     Vec3 v0, v1, v2;
                     get_triangle_verts(grid->mesh, tri_idx, &v0, &v1, &v2);
 
-                    Vec3 mtv;
+                    Vec3 mtv = {0};
                     if (triangle_aabb_mtv(v0, v1, v2, box, &mtv))
                     {
                         hit = true;

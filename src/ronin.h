@@ -1,23 +1,19 @@
 #ifndef RONIN_H
 #define RONIN_H
 
+#include <stdbool.h>
+#include <stdint.h>
 #include <SDL2/SDL.h>
+#include "math/math.h"
 #include "core/camera.h"
 #include "core/entity.h"
 
 // Use Ronin on the SDL main thread. Only one engine may be active per process.
-// Supply a live engine to every operation except destruction and the window-open query.
+// Engine operations require a live handle. DestroyEngine and IsWindowOpen also accept NULL.
 typedef struct RoninEngine RoninEngine;
 typedef struct RoninModel RoninModel;
 typedef struct RoninTexture RoninTexture;
 typedef struct RoninLevel RoninLevel;
-
-typedef struct
-{
-    const char *type;
-    Vec3 position;
-    float yaw; // Radians.
-} RoninLevelEntityDefinition;
 
 // An ID belongs to its creating engine and remains stable until the entity is destroyed.
 // Zero denotes an invalid ID or a ray miss. Destroyed IDs are never reassigned.
@@ -41,13 +37,14 @@ typedef struct
     uint32_t color; // 0xAARRGGBB
 } RoninFogConfiguration;
 
-// Creation copies the configuration. NULL selects defaults. Failure returns NULL and logs the cause.
-// Destruction releases the window, world, entities and remaining model and texture resources.
+// NULL selects defaults. Creation returns NULL and logs the cause on failure.
+// Destruction releases resources including the world, entities, models, textures, and levels.
 RoninEngineConfiguration roninGetDefaultEngineConfiguration(void);
 RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration);
 void roninDestroyEngine(RoninEngine *engine);
 
-// Native handles are borrowed until engine destruction. SDL event coordinates use window pixels.
+// Native handles are borrowed until engine destruction. Keep ownership with Ronin.
+// RequestWindowClose ends the loop. DestroyEngine releases the actual window.
 SDL_Window *roninGetSDLWindow(RoninEngine *engine);
 SDL_Renderer *roninGetSDLRenderer(RoninEngine *engine);
 bool roninIsWindowOpen(const RoninEngine *engine);
@@ -60,8 +57,9 @@ void roninGetWindowSize(const RoninEngine *engine, int *width, int *height);
 void roninBeginFrame(RoninEngine *engine);
 float roninGetFrameDeltaTime(const RoninEngine *engine);
 
-// Poll one native event into a non-NULL output, or drain the queue when events are not needed.
-// Both track SDL quit and window-close events. The caller owns any SDL event payload it receives.
+// Both polling functions apply input and close events. PollInputEvent returns false
+// when the SDL queue is empty or the output is NULL. It transfers any SDL-owned
+// payload to the caller, who releases it as required by SDL. PollInputEvents drains the queue.
 bool roninPollInputEvent(RoninEngine *engine, SDL_Event *event);
 void roninPollInputEvents(RoninEngine *engine);
 // Held state reflects events polled for this window. Pressed and Released flag
@@ -75,8 +73,9 @@ bool roninIsMouseButtonDown(const RoninEngine *engine, uint8_t button);
 bool roninIsMouseButtonUp(const RoninEngine *engine, uint8_t button);
 bool roninIsMouseButtonPressed(const RoninEngine *engine, uint8_t button);
 bool roninIsMouseButtonReleased(const RoninEngine *engine, uint8_t button);
-// Positions use a top-left origin. Mouse deltas are accumulated relative window
-// pixels and wheel units for this frame. Output pointers may be NULL.
+// Positions use a top-left origin. GetMousePosition uses window pixels and
+// GetMouseRenderPosition uses framebuffer pixels. Positions may be outside the window.
+// Motion and wheel deltas accumulate until BeginFrame. Output pointers may be NULL.
 void roninGetMousePosition(const RoninEngine *engine, int *x, int *y);
 void roninGetMouseDelta(const RoninEngine *engine, int *x, int *y);
 void roninGetMouseWheelDelta(const RoninEngine *engine, float *x, float *y);
@@ -84,8 +83,8 @@ void roninGetMouseRenderPosition(const RoninEngine *engine, int *x, int *y);
 bool roninSetRelativeMouseModeEnabled(RoninEngine *engine, bool enabled);
 
 // Loads Wavefront OBJ models and images supported by stb_image. NULL reports failure.
-// Handles are engine-owned and valid until unloaded or the engine is destroyed.
-// Unload returns false for foreign handles or resources still referenced by active entities.
+// Handles are engine-owned. Successful unload and engine destruction invalidate them.
+// Unload returns false for NULL, foreign handles, or resources used by active entities.
 RoninModel *roninLoadModelFromFile(RoninEngine *engine, const char *path);
 // The cube is centered at the origin, with the given side length and per-face UVs.
 // The plane is centered in the XZ plane, faces +Y, and has local UVs.
@@ -99,30 +98,31 @@ RoninTexture *roninCreateCheckerboardTexture(RoninEngine *engine, int size, int 
 bool roninUnloadTexture(RoninEngine *engine, RoninTexture *texture);
 
 // World space is left-handed, with +X right, +Y up, and +Z forward at camera yaw zero.
-// Entity operations returning bool report invalid arguments or IDs with false.
+// Entity operations report invalid arguments or IDs with false and leave outputs unchanged.
 // Creation returns RONIN_INVALID_ENTITY_ID on failure. Scale must be finite and positive.
+// Positions and displacements use world units. Rotations are Euler angles in radians.
 RoninEntityId roninCreateEntityFromModel(RoninEngine *engine, const RoninModel *model,
                                          Vec3 position, float scale);
 bool roninDestroyEntity(RoninEngine *engine, RoninEntityId entity);
 bool roninIsEntityValid(const RoninEngine *engine, RoninEntityId entity);
 // Enumeration uses dense, zero-based indices over active entities. Indices may change
-// after creation or destruction. Store entity IDs to refer to entities across changes.
+// after creation or destruction. An out-of-range index returns RONIN_INVALID_ENTITY_ID.
 int roninGetEntityCount(const RoninEngine *engine);
 RoninEntityId roninGetEntityIdAtIndex(const RoninEngine *engine, int index);
 bool roninGetEntityPosition(const RoninEngine *engine, RoninEntityId entity, Vec3 *position);
 bool roninSetEntityPosition(RoninEngine *engine, RoninEntityId entity, Vec3 position);
 bool roninMoveEntity(RoninEngine *engine, RoninEntityId entity, Vec3 displacement);
-bool roninGetEntityRotation(const RoninEngine *engine, RoninEntityId entity, Vec3 *value);
+bool roninGetEntityRotation(const RoninEngine *engine, RoninEntityId entity, Vec3 *radians);
 bool roninSetEntityRotation(RoninEngine *engine, RoninEntityId entity, Vec3 radians);
 bool roninRotateEntity(RoninEngine *engine, RoninEntityId entity, Vec3 radians);
-bool roninGetEntityRotationSpeed(const RoninEngine *engine, RoninEntityId entity, Vec3 *value);
+bool roninGetEntityRotationSpeed(const RoninEngine *engine, RoninEntityId entity, Vec3 *radiansPerSecond);
 bool roninSetEntityRotationSpeed(RoninEngine *engine, RoninEntityId entity, Vec3 radiansPerSecond);
-bool roninGetEntityScale(const RoninEngine *engine, RoninEntityId entity, float *value);
+bool roninGetEntityScale(const RoninEngine *engine, RoninEntityId entity, float *scale);
 bool roninSetEntityScale(RoninEngine *engine, RoninEntityId entity, float scale);
 bool roninGetEntityBounds(const RoninEngine *engine, RoninEntityId entity, AABB *bounds);
 bool roninIsEntityPickable(const RoninEngine *engine, RoninEntityId entity);
 bool roninSetEntityPickable(RoninEngine *engine, RoninEntityId entity, bool pickable);
-// NULL clears the override and restores the model materials or untextured mesh.
+// A NULL texture clears the override and restores the model materials or untextured mesh.
 bool roninSetEntityTexture(RoninEngine *engine, RoninEntityId entity,
                            const RoninTexture *texture, float textureCoordinateScale);
 // For procedural meshes, choose world XZ projection or the model's own UVs.
@@ -178,10 +178,18 @@ Mat4 roninGetViewProjectionMatrix(RoninEngine *engine);
 Ray roninGetScreenRay(RoninEngine *engine, int x, int y);
 RoninEntityId roninCastRay(const RoninEngine *engine, Ray ray, float *distance);
 
+typedef struct
+{
+    const char *type;
+    Vec3 position;
+    float yaw; // Radians.
+} RoninLevelEntityDefinition;
+
 // Parse .lvl metadata without changing the world, scene or camera. NULL reports failure.
 // The engine owns the level and the strings returned from it until unload or destruction.
-// Relative mesh paths resolve beside the .lvl file first, then from the working directory
-// for legacy levels. Geometry is loaded separately with roninLoadWorldGeometryFromFile.
+// Relative mesh paths are tried beside the .lvl file, then from the working directory.
+// A missing mesh still has a path. A level with no mesh entry returns NULL for that path.
+// Load geometry separately with roninLoadWorldGeometryFromFile.
 RoninLevel *roninLoadLevelFromFile(RoninEngine *engine, const char *path);
 bool roninUnloadLevel(RoninEngine *engine, RoninLevel *level);
 const char *roninGetLevelWorldGeometryPath(const RoninEngine *engine, const RoninLevel *level);
@@ -221,9 +229,10 @@ bool roninSetFogConfiguration(RoninEngine *engine, RoninFogConfiguration configu
 RoninFogConfiguration roninGetFogConfiguration(const RoninEngine *engine);
 void roninSetSkyboxColors(RoninEngine *engine, uint32_t topColor, uint32_t bottomColor);
 
-// Rendering clears the frame and waits for all workers. Call Present after RenderScene
-// when inserting low-level overlays, or use RenderFrame to perform both.
-// Presentation returns false on failure. Statistics describe the most recent RenderScene.
+// Typical frame order is BeginFrame, poll, update, RenderScene, draw, PresentFrame.
+// RenderScene clears the framebuffer and waits for all workers. RenderFrame combines
+// RenderScene and PresentFrame. Presentation returns false on failure or before the
+// first render at a new resolution. Statistics describe the most recent RenderScene.
 void roninRenderScene(RoninEngine *engine);
 bool roninPresentFrame(RoninEngine *engine);
 bool roninRenderFrame(RoninEngine *engine);
@@ -242,7 +251,8 @@ void roninDrawTextClipped(RoninEngine *engine, const char *text, int x, int y,
                           int clipX, int clipY, int clipWidth, int clipHeight, uint32_t color);
 void roninMeasureText(const RoninEngine *engine, const char *text, int *width, int *height);
 // Copy a texture into the destination rectangle with nearest sampling. Fully
-// transparent pixels are skipped. Returns false for invalid textures or dimensions.
+// transparent pixels are skipped. Returns false for invalid textures or dimensions
+// and before the first render at a new resolution.
 bool roninDrawTexture(RoninEngine *engine, const RoninTexture *texture, int x, int y, int width, int height);
 void roninDrawCrosshair(RoninEngine *engine, uint32_t color);
 void roninGetRenderCenter(const RoninEngine *engine, int *x, int *y);

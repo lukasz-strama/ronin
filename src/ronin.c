@@ -91,10 +91,17 @@ RoninEngineConfiguration roninGetDefaultEngineConfiguration(void)
         .workerThreadCount = 0};
 }
 
-static void update_projection(RoninEngine *engine)
+static bool calculate_projection(float field_of_view, int width, int height, Mat4 *projection)
 {
-    float aspect = (float)RENDER_WIDTH / (float)RENDER_HEIGHT;
-    engine->projection = mat4_perspective(engine->field_of_view, aspect, 0.1f, 10000.0f);
+    if (!(field_of_view > 0.0f && field_of_view < PI))
+        return false;
+
+    Mat4 candidate = mat4_perspective(field_of_view, (float)width / height, 0.1f, 10000.0f);
+    if (!isfinite(candidate.m[0][0]) || !isfinite(candidate.m[1][1]))
+        return false;
+
+    *projection = candidate;
+    return true;
 }
 
 static bool resize_render_targets(RoninEngine *engine, int width, int height)
@@ -107,6 +114,13 @@ static bool resize_render_targets(RoninEngine *engine, int width, int height)
     }
     if (engine->presentation_texture && width == RENDER_WIDTH && height == RENDER_HEIGHT)
         return true;
+
+    Mat4 projection;
+    if (!calculate_projection(engine->field_of_view, width, height, &projection))
+    {
+        LOG_ERROR("Camera field of view is incompatible with resolution %dx%d", width, height);
+        return false;
+    }
 
     SDL_RendererInfo info;
     if (SDL_GetRendererInfo(engine->renderer, &info) == 0 &&
@@ -146,7 +160,7 @@ static bool resize_render_targets(RoninEngine *engine, int width, int height)
     render_set_resolution(width, height);
     render_set_framebuffer(framebuffer);
     render_set_zbuffer(zbuffer);
-    update_projection(engine);
+    engine->projection = projection;
     engine->has_rendered_frame = false;
     return true;
 }
@@ -715,6 +729,14 @@ RoninTexture *roninCreateCheckerboardTexture(RoninEngine *engine, int size, int 
     return texture;
 }
 
+static RoninTexture *find_texture(const RoninEngine *engine, const RoninTexture *texture)
+{
+    RoninTexture *owned = engine->textures;
+    while (owned && owned != texture)
+        owned = owned->next;
+    return owned;
+}
+
 bool roninUnloadTexture(RoninEngine *engine, RoninTexture *texture)
 {
     RoninTexture **link = &engine->textures;
@@ -851,13 +873,13 @@ bool roninMoveEntity(RoninEngine *engine, RoninEntityId entity, Vec3 displacemen
     return true;
 }
 
-bool roninGetEntityRotation(const RoninEngine *engine, RoninEntityId entity, Vec3 *value)
+bool roninGetEntityRotation(const RoninEngine *engine, RoninEntityId entity, Vec3 *radians)
 {
     int index = entity_index(&engine->scene, entity);
-    if (index < 0 || !value)
+    if (index < 0 || !radians)
         return false;
 
-    *value = engine->scene.entities[index].rotation;
+    *radians = engine->scene.entities[index].rotation;
     return true;
 }
 
@@ -886,13 +908,13 @@ bool roninRotateEntity(RoninEngine *engine, RoninEntityId entity, Vec3 radians)
     return true;
 }
 
-bool roninGetEntityRotationSpeed(const RoninEngine *engine, RoninEntityId entity, Vec3 *value)
+bool roninGetEntityRotationSpeed(const RoninEngine *engine, RoninEntityId entity, Vec3 *radiansPerSecond)
 {
     int index = entity_index(&engine->scene, entity);
-    if (index < 0 || !value)
+    if (index < 0 || !radiansPerSecond)
         return false;
 
-    *value = engine->scene.entities[index].rotation_speed;
+    *radiansPerSecond = engine->scene.entities[index].rotation_speed;
     return true;
 }
 
@@ -906,13 +928,13 @@ bool roninSetEntityRotationSpeed(RoninEngine *engine, RoninEntityId entity, Vec3
     return true;
 }
 
-bool roninGetEntityScale(const RoninEngine *engine, RoninEntityId entity, float *value)
+bool roninGetEntityScale(const RoninEngine *engine, RoninEntityId entity, float *scale)
 {
     int index = entity_index(&engine->scene, entity);
-    if (index < 0 || !value)
+    if (index < 0 || !scale)
         return false;
 
-    *value = engine->scene.entities[index].scale;
+    *scale = engine->scene.entities[index].scale;
     return true;
 }
 
@@ -967,9 +989,7 @@ bool roninSetEntityTexture(RoninEngine *engine, RoninEntityId entity, const Roni
     if (!isfinite(textureCoordinateScale))
         return false;
 
-    RoninTexture *owned = engine->textures;
-    while (owned && owned != texture)
-        owned = owned->next;
+    RoninTexture *owned = find_texture(engine, texture);
     if (!owned)
         return false;
 
@@ -1064,12 +1084,12 @@ bool roninRotateCamera(RoninEngine *engine, float deltaYaw, float deltaPitch)
 
 bool roninSetCameraFieldOfView(RoninEngine *engine, float verticalRadians)
 {
-    if (!(verticalRadians > 0.0f && verticalRadians < PI) ||
-        !isfinite(1.0f / tanf(verticalRadians * 0.5f)))
+    Mat4 projection;
+    if (!calculate_projection(verticalRadians, RENDER_WIDTH, RENDER_HEIGHT, &projection))
         return false;
 
     engine->field_of_view = verticalRadians;
-    update_projection(engine);
+    engine->projection = projection;
     return true;
 }
 
@@ -1673,9 +1693,7 @@ bool roninDrawTexture(RoninEngine *engine, const RoninTexture *texture, int x, i
     if (!engine->has_rendered_frame || width <= 0 || height <= 0)
         return false;
 
-    const RoninTexture *owned = engine->textures;
-    while (owned && owned != texture)
-        owned = owned->next;
+    const RoninTexture *owned = find_texture(engine, texture);
     if (!owned)
         return false;
 
@@ -1687,10 +1705,15 @@ bool roninDrawTexture(RoninEngine *engine, const RoninTexture *texture, int x, i
     if (bottom > RENDER_HEIGHT)
         bottom = RENDER_HEIGHT;
 
-    for (int py = y < 0 ? 0 : y; py < bottom; py++)
+    int left = x < 0 ? 0 : x;
+    int top = y < 0 ? 0 : y;
+    if (right <= left || bottom <= top)
+        return true;
+
+    for (int py = top; py < bottom; py++)
     {
         size_t source_y = ((int64_t)py - y) * image->height / height;
-        for (int px = x < 0 ? 0 : x; px < right; px++)
+        for (int px = left; px < right; px++)
         {
             size_t source_x = ((int64_t)px - x) * image->width / width;
             uint32_t color = image->pixels[source_y * image->width + source_x];

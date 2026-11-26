@@ -661,6 +661,10 @@ AABB entity_get_world_aabb(const Entity *ent)
     else
         local = ent->obj_mesh->bounds;
 
+    // Planar geometry retains its footprint and can be tilted out of the XZ plane.
+    if (ent->type == ENTITY_MESH && local.min.y == local.max.y)
+        return aabb_transform(local, entity_model_matrix(ent));
+
     Vec3 scaled_min = vec3_mul(local.min, ent->scale);
     Vec3 scaled_max = vec3_mul(local.max, ent->scale);
 
