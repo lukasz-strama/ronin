@@ -353,6 +353,11 @@ int obj_load(OBJMesh *mesh, const char *path)
             // Vertex position
             Vec3 p = {0};
             sscanf(line + 2, "%f %f %f", &p.x, &p.y, &p.z);
+            if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z))
+            {
+                LOG_ERROR("Non-finite OBJ vertex position: %s", path);
+                goto fail;
+            }
             if (v_count >= v_cap)
             {
                 Vec3 *grown = obj_grow(positions, &v_cap, sizeof(*positions));

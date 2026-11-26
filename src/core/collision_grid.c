@@ -5,21 +5,28 @@
 #include <string.h>
 #include <math.h>
 #include <float.h>
+#include <limits.h>
 
 static inline int grid_index(const CollisionGrid *g, int x, int y, int z)
 {
     return x + y * g->nx + z * g->nx * g->ny;
 }
 
-static inline void cell_add(GridCell *cell, int tri_idx)
+static bool cell_add(GridCell *cell, int tri_idx)
 {
     if (cell->count >= cell->capacity)
     {
-        int new_cap = cell->capacity == 0 ? 32 : cell->capacity * 2;
-        cell->triangle_indices = realloc(cell->triangle_indices, new_cap * sizeof(int));
-        cell->capacity = new_cap;
+        if (cell->capacity > INT_MAX / 2 || (size_t)cell->capacity > SIZE_MAX / sizeof(int) / 2)
+            return false;
+        int capacity = cell->capacity ? cell->capacity * 2 : 32;
+        int *indices = realloc(cell->triangle_indices, (size_t)capacity * sizeof(*indices));
+        if (!indices)
+            return false;
+        cell->triangle_indices = indices;
+        cell->capacity = capacity;
     }
     cell->triangle_indices[cell->count++] = tri_idx;
+    return true;
 }
 
 static void get_triangle_verts(const OBJMesh *mesh, int face_idx, Vec3 *v0, Vec3 *v1, Vec3 *v2)
@@ -47,15 +54,26 @@ int grid_build(CollisionGrid *grid, OBJMesh *mesh, float cell_size)
     grid->cell_size = cell_size;
     grid->origin = mesh->bounds.min;
 
-    float wx = mesh->bounds.max.x - mesh->bounds.min.x;
-    float wy = mesh->bounds.max.y - mesh->bounds.min.y;
-    float wz = mesh->bounds.max.z - mesh->bounds.min.z;
+    if (!isfinite(cell_size) || cell_size <= 0.0f)
+        return 1;
 
-    grid->nx = (int)ceilf(wx / cell_size) + 1;
-    grid->ny = (int)ceilf(wy / cell_size) + 1;
-    grid->nz = (int)ceilf(wz / cell_size) + 1;
+    float columns = ceilf((mesh->bounds.max.x - mesh->bounds.min.x) / cell_size);
+    float rows = ceilf((mesh->bounds.max.y - mesh->bounds.min.y) / cell_size);
+    float layers = ceilf((mesh->bounds.max.z - mesh->bounds.min.z) / cell_size);
+    if (!(columns >= 0.0f && columns < (float)INT_MAX &&
+          rows >= 0.0f && rows < (float)INT_MAX &&
+          layers >= 0.0f && layers < (float)INT_MAX))
+        return 1;
+
+    grid->nx = (int)columns + 1;
+    grid->ny = (int)rows + 1;
+    grid->nz = (int)layers + 1;
+    if (grid->nx > INT_MAX / grid->ny || grid->nx * grid->ny > INT_MAX / grid->nz)
+        return 1;
 
     int total_cells = grid->nx * grid->ny * grid->nz;
+    if ((size_t)total_cells > SIZE_MAX / sizeof(GridCell))
+        return 1;
     grid->cells = calloc(total_cells, sizeof(GridCell));
     if (!grid->cells)
     {
@@ -104,7 +122,12 @@ int grid_build(CollisionGrid *grid, OBJMesh *mesh, float cell_size)
                 for (int x = x0; x <= x1; x++)
                 {
                     int idx = grid_index(grid, x, y, z);
-                    cell_add(&grid->cells[idx], i);
+                    if (!cell_add(&grid->cells[idx], i))
+                    {
+                        LOG_ERROR("Failed to store collision grid triangle references");
+                        grid_free(grid);
+                        return 1;
+                    }
                 }
             }
         }
@@ -273,31 +296,40 @@ static bool triangle_aabb_mtv(Vec3 v0, Vec3 v1, Vec3 v2, AABB box, Vec3 *out_mtv
     return true;
 }
 
+static int grid_query_cell(float position, float origin, float cell_size, int count)
+{
+    float cell = (position - origin) / cell_size;
+    if (!(cell >= 0.0f))
+        return -1;
+    if (cell >= (float)count)
+        return count;
+    return (int)cell;
+}
+
 bool grid_check_aabb(const CollisionGrid *grid, AABB box, Vec3 *push_out)
 {
     if (!grid->cells)
         return false;
 
-    // Find cells the AABB overlaps
-    int x0 = (int)floorf((box.min.x - grid->origin.x) / grid->cell_size);
-    int y0 = (int)floorf((box.min.y - grid->origin.y) / grid->cell_size);
-    int z0 = (int)floorf((box.min.z - grid->origin.z) / grid->cell_size);
-    int x1 = (int)floorf((box.max.x - grid->origin.x) / grid->cell_size);
-    int y1 = (int)floorf((box.max.y - grid->origin.y) / grid->cell_size);
-    int z1 = (int)floorf((box.max.z - grid->origin.z) / grid->cell_size);
+    int x0 = grid_query_cell(box.min.x, grid->origin.x, grid->cell_size, grid->nx);
+    int y0 = grid_query_cell(box.min.y, grid->origin.y, grid->cell_size, grid->ny);
+    int z0 = grid_query_cell(box.min.z, grid->origin.z, grid->cell_size, grid->nz);
+    int x1 = grid_query_cell(box.max.x, grid->origin.x, grid->cell_size, grid->nx);
+    int y1 = grid_query_cell(box.max.y, grid->origin.y, grid->cell_size, grid->ny);
+    int z1 = grid_query_cell(box.max.z, grid->origin.z, grid->cell_size, grid->nz);
 
     if (x0 < 0)
         x0 = 0;
-    if (x1 >= grid->nx)
-        x1 = grid->nx - 1;
+    if (x1 == grid->nx)
+        x1--;
     if (y0 < 0)
         y0 = 0;
-    if (y1 >= grid->ny)
-        y1 = grid->ny - 1;
+    if (y1 == grid->ny)
+        y1--;
     if (z0 < 0)
         z0 = 0;
-    if (z1 >= grid->nz)
-        z1 = grid->nz - 1;
+    if (z1 == grid->nz)
+        z1--;
 
     bool hit = false;
     Vec3 total_push = {0, 0, 0};

@@ -5,9 +5,22 @@
 #include "core/threads.h"
 #include "graphics/render.h"
 
+#include <math.h>
 #include <stdlib.h>
 
 #define PI 3.14159265358979323846f
+
+struct RoninModel
+{
+    OBJMesh mesh;
+    struct RoninModel *next;
+};
+
+struct RoninTexture
+{
+    Texture image;
+    struct RoninTexture *next;
+};
 
 struct RoninEngine
 {
@@ -19,6 +32,8 @@ struct RoninEngine
     Mat4 projection;
     float field_of_view;
     Scene scene;
+    RoninModel *models;
+    RoninTexture *textures;
     Camera camera;
     OBJMesh world_mesh;
     CollisionGrid collision_grid;
@@ -33,6 +48,8 @@ struct RoninEngine
     bool frustum_culling;
     bool backface_culling;
     bool wireframe;
+    bool vertical_sync;
+    bool has_rendered_frame;
 };
 
 static RoninEngine *s_active_engine;
@@ -45,7 +62,8 @@ RoninEngineConfiguration roninGetDefaultEngineConfiguration(void)
         .windowHeight = 600,
         .renderWidth = DEFAULT_RENDER_WIDTH,
         .renderHeight = DEFAULT_RENDER_HEIGHT,
-        .verticalSyncEnabled = true};
+        .verticalSyncEnabled = true,
+        .workerThreadCount = 0};
 }
 
 static void update_projection(RoninEngine *engine)
@@ -104,6 +122,7 @@ static bool resize_render_targets(RoninEngine *engine, int width, int height)
     render_set_framebuffer(framebuffer);
     render_set_zbuffer(zbuffer);
     update_projection(engine);
+    engine->has_rendered_frame = false;
     return true;
 }
 
@@ -114,9 +133,10 @@ RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration)
         configuration = &defaults;
 
     if (s_active_engine || configuration->windowWidth <= 0 || configuration->windowHeight <= 0 ||
-        render_resolution_pixels(configuration->renderWidth, configuration->renderHeight) == 0)
+        render_resolution_pixels(configuration->renderWidth, configuration->renderHeight) == 0 ||
+        configuration->workerThreadCount < 0 || configuration->workerThreadCount > MAX_WORKER_THREADS)
     {
-        LOG_ERROR("Cannot create engine with these dimensions or while an engine is active");
+        LOG_ERROR("Invalid engine configuration or another engine is already active");
         return NULL;
     }
 
@@ -152,7 +172,9 @@ RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration)
         return NULL;
     }
 
-    int workers = SDL_GetCPUCount();
+    int workers = configuration->workerThreadCount;
+    if (workers == 0)
+        workers = SDL_GetCPUCount();
     threadpool_init(workers > 0 ? workers : 4);
     render_set_threaded(false);
     render_set_simd(false);
@@ -165,6 +187,7 @@ RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration)
     engine->frustum_culling = true;
     engine->backface_culling = true;
     engine->counter_frequency = SDL_GetPerformanceFrequency();
+    engine->vertical_sync = configuration->verticalSyncEnabled;
     engine->window_open = true;
     return engine;
 
@@ -181,9 +204,21 @@ void roninDestroyEngine(RoninEngine *engine)
 
     threadpool_shutdown();
     render_shutdown();
-    chunk_grid_free(&engine->chunk_grid);
-    grid_free(&engine->collision_grid);
-    obj_mesh_free(&engine->world_mesh);
+    roninUnloadWorldGeometry(engine);
+    while (engine->models)
+    {
+        RoninModel *model = engine->models;
+        engine->models = model->next;
+        obj_mesh_free(&model->mesh);
+        free(model);
+    }
+    while (engine->textures)
+    {
+        RoninTexture *texture = engine->textures;
+        engine->textures = texture->next;
+        texture_free(&texture->image);
+        free(texture);
+    }
     if (engine->framebuffer)
     {
         render_set_framebuffer(NULL);
@@ -217,6 +252,21 @@ bool roninIsWindowOpen(const RoninEngine *engine)
     return engine && engine->window_open;
 }
 
+void roninRequestWindowClose(RoninEngine *engine)
+{
+    engine->window_open = false;
+}
+
+bool roninIsWindowFocused(const RoninEngine *engine)
+{
+    return SDL_GetKeyboardFocus() == engine->window;
+}
+
+void roninGetWindowSize(const RoninEngine *engine, int *width, int *height)
+{
+    SDL_GetWindowSize(engine->window, width, height);
+}
+
 void roninBeginFrame(RoninEngine *engine)
 {
     uint64_t now = SDL_GetPerformanceCounter();
@@ -233,7 +283,7 @@ float roninGetFrameDeltaTime(const RoninEngine *engine)
 
 bool roninPollInputEvent(RoninEngine *engine, SDL_Event *event)
 {
-    if (!SDL_PollEvent(event))
+    if (!event || !SDL_PollEvent(event))
         return false;
 
     if (event->type == SDL_QUIT ||
@@ -241,6 +291,371 @@ bool roninPollInputEvent(RoninEngine *engine, SDL_Event *event)
          event->window.windowID == SDL_GetWindowID(engine->window)))
         engine->window_open = false;
     return true;
+}
+
+void roninPollInputEvents(RoninEngine *engine)
+{
+    SDL_Event event;
+    while (roninPollInputEvent(engine, &event))
+    {
+        if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT)
+            SDL_free(event.drop.file);
+#if SDL_VERSION_ATLEAST(2, 0, 22)
+        if (event.type == SDL_TEXTEDITING_EXT)
+            SDL_free(event.editExt.text);
+#endif
+    }
+}
+
+bool roninIsKeyDown(const RoninEngine *engine, SDL_Scancode key)
+{
+    int count;
+    const Uint8 *keys = SDL_GetKeyboardState(&count);
+    return roninIsWindowFocused(engine) && key > SDL_SCANCODE_UNKNOWN && (unsigned)key < (unsigned)count && keys[key];
+}
+
+bool roninIsMouseButtonDown(const RoninEngine *engine, uint8_t button)
+{
+    return SDL_GetMouseFocus() == engine->window && button > 0 && button <= 32 &&
+           (SDL_GetMouseState(NULL, NULL) & ((Uint32)1 << (button - 1))) != 0;
+}
+
+void roninGetMousePosition(const RoninEngine *engine, int *x, int *y)
+{
+    (void)engine;
+    SDL_GetMouseState(x, y);
+}
+
+bool roninSetRelativeMouseModeEnabled(RoninEngine *engine, bool enabled)
+{
+    (void)engine;
+    if (SDL_SetRelativeMouseMode(enabled ? SDL_TRUE : SDL_FALSE) == 0)
+        return true;
+    LOG_ERROR("Failed to change relative mouse mode: %s", SDL_GetError());
+    return false;
+}
+
+RoninModel *roninLoadModelFromFile(RoninEngine *engine, const char *path)
+{
+    if (!path || !*path)
+    {
+        LOG_ERROR("A model path is required");
+        return NULL;
+    }
+
+    RoninModel *model = malloc(sizeof(*model));
+    if (!model)
+    {
+        LOG_ERROR("Failed to allocate model");
+        return NULL;
+    }
+    if (obj_load(&model->mesh, path) != 0)
+    {
+        free(model);
+        return NULL;
+    }
+    if (model->mesh.face_count == 0)
+    {
+        LOG_ERROR("Model has no faces: %s", path);
+        obj_mesh_free(&model->mesh);
+        free(model);
+        return NULL;
+    }
+    model->next = engine->models;
+    engine->models = model;
+    return model;
+}
+
+bool roninUnloadModel(RoninEngine *engine, RoninModel *model)
+{
+    RoninModel **link = &engine->models;
+    while (*link && *link != model)
+        link = &(*link)->next;
+    if (!*link)
+        return false;
+
+    for (int i = 0; i < engine->scene.count; i++)
+    {
+        const Entity *entity = &engine->scene.entities[i];
+        if (entity->active && entity->type == ENTITY_OBJ_MESH && entity->obj_mesh == &model->mesh)
+            return false;
+    }
+    for (int i = 0; i < engine->scene.count; i++)
+    {
+        Entity *entity = &engine->scene.entities[i];
+        if (!entity->active && entity->type == ENTITY_OBJ_MESH && entity->obj_mesh == &model->mesh)
+            entity->obj_mesh = NULL;
+    }
+
+    *link = model->next;
+    obj_mesh_free(&model->mesh);
+    free(model);
+    return true;
+}
+
+RoninTexture *roninLoadTextureFromFile(RoninEngine *engine, const char *path)
+{
+    if (!path || !*path)
+    {
+        LOG_ERROR("A texture path is required");
+        return NULL;
+    }
+
+    RoninTexture *texture = malloc(sizeof(*texture));
+    if (!texture)
+    {
+        LOG_ERROR("Failed to allocate texture");
+        return NULL;
+    }
+    if (texture_load(&texture->image, path) != 0)
+    {
+        free(texture);
+        return NULL;
+    }
+    texture->next = engine->textures;
+    engine->textures = texture;
+    return texture;
+}
+
+RoninTexture *roninCreateCheckerboardTexture(RoninEngine *engine, int size, int tileSize,
+                                              uint32_t firstColor, uint32_t secondColor)
+{
+    RoninTexture *texture = malloc(sizeof(*texture));
+    if (!texture)
+    {
+        LOG_ERROR("Failed to allocate texture");
+        return NULL;
+    }
+    if (texture_create_checker(&texture->image, size, tileSize, firstColor, secondColor) != 0)
+    {
+        free(texture);
+        return NULL;
+    }
+    texture->next = engine->textures;
+    engine->textures = texture;
+    return texture;
+}
+
+bool roninUnloadTexture(RoninEngine *engine, RoninTexture *texture)
+{
+    RoninTexture **link = &engine->textures;
+    while (*link && *link != texture)
+        link = &(*link)->next;
+    if (!*link)
+        return false;
+
+    for (int i = 0; i < engine->scene.count; i++)
+    {
+        const Entity *entity = &engine->scene.entities[i];
+        if (entity->active && entity->texture == &texture->image)
+            return false;
+    }
+    for (int i = 0; i < engine->scene.count; i++)
+    {
+        Entity *entity = &engine->scene.entities[i];
+        if (!entity->active && entity->texture == &texture->image)
+            entity->texture = NULL;
+    }
+
+    *link = texture->next;
+    texture_free(&texture->image);
+    free(texture);
+    return true;
+}
+
+static int entity_index(const Scene *scene, RoninEntityId id)
+{
+    if (id != RONIN_INVALID_ENTITY_ID)
+    {
+        for (int i = 0; i < scene->count; i++)
+        {
+            if (scene->entities[i].active && scene->entities[i].id == id)
+                return i;
+        }
+    }
+    return -1;
+}
+
+static bool finite_vector(Vec3 v)
+{
+    return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);
+}
+
+RoninEntityId roninCreateEntityFromModel(RoninEngine *engine, const RoninModel *model, Vec3 position, float scale)
+{
+    if (!finite_vector(position) || !isfinite(scale) || scale <= 0.0f)
+        return RONIN_INVALID_ENTITY_ID;
+
+    RoninModel *owned = engine->models;
+    while (owned && owned != model)
+        owned = owned->next;
+    if (!owned)
+        return RONIN_INVALID_ENTITY_ID;
+
+    int index = scene_add_obj(&engine->scene, &owned->mesh, position, scale);
+    return index < 0 ? RONIN_INVALID_ENTITY_ID : engine->scene.entities[index].id;
+}
+
+bool roninDestroyEntity(RoninEngine *engine, RoninEntityId entity)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0)
+        return false;
+
+    engine->scene.entities[index] = (Entity){0};
+    return true;
+}
+
+bool roninGetEntityPosition(const RoninEngine *engine, RoninEntityId entity, Vec3 *position)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !position)
+        return false;
+
+    *position = engine->scene.entities[index].position;
+    return true;
+}
+
+bool roninSetEntityPosition(RoninEngine *engine, RoninEntityId entity, Vec3 position)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !finite_vector(position))
+        return false;
+
+    engine->scene.entities[index].position = position;
+    return true;
+}
+
+bool roninSetEntityRotation(RoninEngine *engine, RoninEntityId entity, Vec3 radians)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !finite_vector(radians))
+        return false;
+
+    engine->scene.entities[index].rotation = radians;
+    return true;
+}
+
+bool roninSetEntityRotationSpeed(RoninEngine *engine, RoninEntityId entity, Vec3 radiansPerSecond)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !finite_vector(radiansPerSecond))
+        return false;
+
+    scene_set_rotation_speed(&engine->scene, index, radiansPerSecond);
+    return true;
+}
+
+bool roninSetEntityScale(RoninEngine *engine, RoninEntityId entity, float scale)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !isfinite(scale) || scale <= 0.0f)
+        return false;
+
+    engine->scene.entities[index].scale = scale;
+    return true;
+}
+
+bool roninGetEntityBounds(const RoninEngine *engine, RoninEntityId entity, AABB *bounds)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !bounds)
+        return false;
+
+    *bounds = entity_get_world_aabb(&engine->scene.entities[index]);
+    return true;
+}
+
+bool roninSetEntityPickable(RoninEngine *engine, RoninEntityId entity, bool pickable)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0)
+        return false;
+
+    engine->scene.entities[index].pickable = pickable;
+    return true;
+}
+
+bool roninSetEntityTexture(RoninEngine *engine, RoninEntityId entity, const RoninTexture *texture,
+                           float textureCoordinateScale)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0)
+        return false;
+
+    if (!texture)
+    {
+        scene_set_texture(&engine->scene, index, NULL, 1.0f);
+        return true;
+    }
+    if (!isfinite(textureCoordinateScale))
+        return false;
+
+    RoninTexture *owned = engine->textures;
+    while (owned && owned != texture)
+        owned = owned->next;
+    if (!owned)
+        return false;
+
+    scene_set_texture(&engine->scene, index, &owned->image, textureCoordinateScale);
+    return true;
+}
+
+Vec3 roninGetCameraPosition(const RoninEngine *engine)
+{
+    return engine->camera.position;
+}
+
+Vec3 roninGetCameraForwardDirection(const RoninEngine *engine)
+{
+    return engine->camera.direction;
+}
+
+bool roninSetCameraPosition(RoninEngine *engine, Vec3 position)
+{
+    if (!finite_vector(position))
+        return false;
+
+    engine->camera.position = position;
+    return true;
+}
+
+bool roninSetCameraOrientation(RoninEngine *engine, float yaw, float pitch)
+{
+    if (!isfinite(yaw) || !isfinite(pitch))
+        return false;
+
+    engine->camera.yaw = yaw;
+    engine->camera.pitch = pitch;
+    camera_rotate(&engine->camera, 0.0f, 0.0f);
+    return true;
+}
+
+bool roninRotateCamera(RoninEngine *engine, float deltaYaw, float deltaPitch)
+{
+    return roninSetCameraOrientation(engine, engine->camera.yaw + deltaYaw, engine->camera.pitch + deltaPitch);
+}
+
+bool roninSetCameraFieldOfView(RoninEngine *engine, float verticalRadians)
+{
+    if (!(verticalRadians > 0.0f && verticalRadians < PI) ||
+        !isfinite(1.0f / tanf(verticalRadians * 0.5f)))
+        return false;
+
+    engine->field_of_view = verticalRadians;
+    update_projection(engine);
+    return true;
+}
+
+void roninSetCameraCollisionEnabled(RoninEngine *engine, bool enabled)
+{
+    engine->camera.fly_mode = !enabled;
+}
+
+bool roninMoveCameraWithCollision(RoninEngine *engine, Vec3 displacement)
+{
+    return finite_vector(vec3_add(engine->camera.position, displacement)) &&
+           camera_try_move(&engine->camera, displacement);
 }
 
 Camera *roninGetCamera(RoninEngine *engine)
@@ -263,6 +678,22 @@ Ray roninGetScreenRay(RoninEngine *engine, int x, int y)
     Mat4 view = camera_get_view_matrix(&engine->camera);
     return ray_from_screen(x, y, RENDER_WIDTH, RENDER_HEIGHT, mat4_inverse(engine->projection),
                            mat4_inverse(view), engine->camera.position);
+}
+
+RoninEntityId roninCastRay(const RoninEngine *engine, Ray ray, float *distance)
+{
+    float length = vec3_length(ray.direction);
+    if (!finite_vector(ray.origin) || !isfinite(length) || length <= 0.0f)
+        return RONIN_INVALID_ENTITY_ID;
+
+    ray.direction = vec3_mul(ray.direction, 1.0f / length);
+    float hit_distance;
+    int index = scene_ray_pick(&engine->scene, ray, &hit_distance);
+    if (index < 0)
+        return RONIN_INVALID_ENTITY_ID;
+    if (distance)
+        *distance = hit_distance;
+    return engine->scene.entities[index].id;
 }
 
 bool roninLoadWorldGeometryFromFile(RoninEngine *engine, const char *path)
@@ -288,9 +719,7 @@ bool roninLoadWorldGeometryFromFile(RoninEngine *engine, const char *path)
         return false;
     }
 
-    chunk_grid_free(&engine->chunk_grid);
-    grid_free(&engine->collision_grid);
-    obj_mesh_free(&engine->world_mesh);
+    roninUnloadWorldGeometry(engine);
     engine->world_mesh = mesh;
     engine->chunk_grid = chunks;
     engine->collision_grid = collision;
@@ -299,14 +728,50 @@ bool roninLoadWorldGeometryFromFile(RoninEngine *engine, const char *path)
     return true;
 }
 
+void roninUnloadWorldGeometry(RoninEngine *engine)
+{
+    engine->camera.map_grid = NULL;
+    grid_free(&engine->collision_grid);
+    engine->collision_grid = (CollisionGrid){0};
+    chunk_grid_free(&engine->chunk_grid);
+    obj_mesh_free(&engine->world_mesh);
+}
+
 void roninUpdateScene(RoninEngine *engine, float deltaTime)
 {
-    scene_update(&engine->scene, deltaTime);
+    if (isfinite(deltaTime) && deltaTime >= 0)
+        scene_update(&engine->scene, deltaTime);
 }
 
 bool roninSetRenderResolution(RoninEngine *engine, int width, int height)
 {
     return resize_render_targets(engine, width, height);
+}
+
+void roninGetRenderResolution(const RoninEngine *engine, int *width, int *height)
+{
+    (void)engine;
+    if (width)
+        *width = RENDER_WIDTH;
+    if (height)
+        *height = RENDER_HEIGHT;
+}
+
+bool roninSetVerticalSyncEnabled(RoninEngine *engine, bool enabled)
+{
+    if (SDL_RenderSetVSync(engine->renderer, enabled ? 1 : 0) != 0)
+    {
+        LOG_ERROR("Failed to change VSync: %s", SDL_GetError());
+        return false;
+    }
+
+    engine->vertical_sync = enabled;
+    return true;
+}
+
+bool roninIsVerticalSyncEnabled(const RoninEngine *engine)
+{
+    return engine->vertical_sync;
 }
 
 void roninSetFrustumCullingEnabled(RoninEngine *engine, bool enabled)
@@ -322,6 +787,88 @@ void roninSetBackfaceCullingEnabled(RoninEngine *engine, bool enabled)
 void roninSetWireframeEnabled(RoninEngine *engine, bool enabled)
 {
     engine->wireframe = enabled;
+}
+
+bool roninSetLightDirection(RoninEngine *engine, Vec3 direction)
+{
+    float length = vec3_length(direction);
+    if (!isfinite(length) || length <= 0.0f)
+        return false;
+
+    engine->light_direction = vec3_mul(direction, 1.0f / length);
+    return true;
+}
+
+bool roninSetSIMDEnabled(RoninEngine *engine, bool enabled)
+{
+    (void)engine;
+#ifndef USE_SIMD
+    if (enabled)
+        return false;
+#endif
+    render_set_simd(enabled);
+    return true;
+}
+
+bool roninSetMultithreadingEnabled(RoninEngine *engine, bool enabled)
+{
+    (void)engine;
+    if (enabled && !threadpool_is_active())
+        return false;
+
+    render_set_threaded(enabled);
+    return true;
+}
+
+bool roninIsMultithreadingEnabled(const RoninEngine *engine)
+{
+    (void)engine;
+    return render_get_threaded() && threadpool_is_active();
+}
+
+bool roninSetWorkerThreadCount(RoninEngine *engine, int count)
+{
+    (void)engine;
+    if (count < 1 || count > MAX_WORKER_THREADS)
+        return false;
+    if (count != threadpool_get_count())
+    {
+        threadpool_shutdown();
+        threadpool_init(count);
+    }
+    return threadpool_get_count() == count;
+}
+
+int roninGetWorkerThreadCount(const RoninEngine *engine)
+{
+    (void)engine;
+    return threadpool_get_count();
+}
+
+bool roninSetFogConfiguration(RoninEngine *engine, RoninFogConfiguration configuration)
+{
+    (void)engine;
+    if (!isfinite(configuration.startDistance) || !isfinite(configuration.endDistance) ||
+        configuration.endDistance <= configuration.startDistance)
+        return false;
+
+    render_set_fog(configuration.enabled, configuration.startDistance, configuration.endDistance,
+                   configuration.color);
+    return true;
+}
+
+RoninFogConfiguration roninGetFogConfiguration(const RoninEngine *engine)
+{
+    (void)engine;
+    RoninFogConfiguration fog;
+    render_get_fog(&fog.enabled, &fog.startDistance, &fog.endDistance, &fog.color);
+    return fog;
+}
+
+void roninSetSkyboxColors(RoninEngine *engine, uint32_t topColor, uint32_t bottomColor)
+{
+    (void)engine;
+    render_set_skybox(topColor, bottomColor);
 }
 
 void roninRenderScene(RoninEngine *engine)
@@ -361,10 +908,16 @@ void roninRenderScene(RoninEngine *engine)
     if (threaded)
         render_flush_commands();
     engine->statistics = stats;
+    engine->has_rendered_frame = true;
 }
 
 bool roninPresentFrame(RoninEngine *engine)
 {
+    if (!engine->has_rendered_frame)
+    {
+        LOG_ERROR("Render a scene before presenting the framebuffer");
+        return false;
+    }
     if (SDL_UpdateTexture(engine->presentation_texture, NULL, engine->framebuffer,
                           RENDER_WIDTH * (int)sizeof(*engine->framebuffer)) != 0 ||
         SDL_RenderClear(engine->renderer) != 0 ||
@@ -375,6 +928,12 @@ bool roninPresentFrame(RoninEngine *engine)
     }
     SDL_RenderPresent(engine->renderer);
     return true;
+}
+
+bool roninRenderFrame(RoninEngine *engine)
+{
+    roninRenderScene(engine);
+    return roninPresentFrame(engine);
 }
 
 RenderStats roninGetRenderingStatistics(const RoninEngine *engine)

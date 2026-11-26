@@ -6,6 +6,7 @@
 #include <string.h>
 #include <float.h>
 #include <math.h>
+#include <limits.h>
 
 static inline int grid_index(const ChunkGrid *g, int cx, int cy, int cz)
 {
@@ -37,19 +38,26 @@ static int compare_packets_asc(const void *a, const void *b)
     return 0;
 }
 
-static void accum_push(CellAccum *a, int idx)
+static bool accum_push(CellAccum *a, int idx)
 {
     if (a->count >= a->capacity)
     {
-        a->capacity = a->capacity ? a->capacity * 2 : 64;
-        a->face_indices = realloc(a->face_indices, (size_t)a->capacity * sizeof(int));
+        if (a->capacity > INT_MAX / 2 || (size_t)a->capacity > SIZE_MAX / sizeof(int) / 2)
+            return false;
+        int capacity = a->capacity ? a->capacity * 2 : 64;
+        int *indices = realloc(a->face_indices, (size_t)capacity * sizeof(*indices));
+        if (!indices)
+            return false;
+        a->capacity = capacity;
+        a->face_indices = indices;
     }
     a->face_indices[a->count++] = idx;
+    return true;
 }
 
 int chunk_grid_build(ChunkGrid *grid, const OBJMesh *mesh, float cell_size)
 {
-    if (!mesh || mesh->face_count == 0)
+    if (!mesh || mesh->face_count == 0 || !isfinite(cell_size) || cell_size <= 0.0f)
         return 1;
 
     // Store texture reference from the source mesh
@@ -59,17 +67,22 @@ int chunk_grid_build(ChunkGrid *grid, const OBJMesh *mesh, float cell_size)
     // Determine grid dimensions from mesh AABB
     AABB b = mesh->bounds;
     Vec3 extent = vec3_sub(b.max, b.min);
-    int nx = (int)ceilf(extent.x / cell_size);
-    int ny = (int)ceilf(extent.y / cell_size);
-    int nz = (int)ceilf(extent.z / cell_size);
-    if (nx < 1)
-        nx = 1;
-    if (ny < 1)
-        ny = 1;
-    if (nz < 1)
-        nz = 1;
+    float columns = ceilf(extent.x / cell_size);
+    float rows = ceilf(extent.y / cell_size);
+    float layers = ceilf(extent.z / cell_size);
+    if (!(columns >= 0.0f && columns < (float)INT_MAX &&
+          rows >= 0.0f && rows < (float)INT_MAX &&
+          layers >= 0.0f && layers < (float)INT_MAX))
+        return 1;
 
+    int nx = columns < 1.0f ? 1 : (int)columns;
+    int ny = rows < 1.0f ? 1 : (int)rows;
+    int nz = layers < 1.0f ? 1 : (int)layers;
+    if (nx > INT_MAX / ny || nx * ny > INT_MAX / nz)
+        return 1;
     int total_cells = nx * ny * nz;
+    if ((size_t)total_cells > SIZE_MAX / sizeof(CellAccum))
+        return 1;
 
     grid->cell_size = cell_size;
     grid->nx = nx;
@@ -92,6 +105,8 @@ int chunk_grid_build(ChunkGrid *grid, const OBJMesh *mesh, float cell_size)
         Vec3 v1 = mesh->vertices[f.b].position;
         Vec3 v2 = mesh->vertices[f.c].position;
         Vec3 center = vec3_mul(vec3_add(vec3_add(v0, v1), v2), 1.0f / 3.0f);
+        if (!isfinite(center.x) || !isfinite(center.y) || !isfinite(center.z))
+            goto fail;
 
         int cx = (int)((center.x - b.min.x) / cell_size);
         int cy = (int)((center.y - b.min.y) / cell_size);
@@ -109,7 +124,8 @@ int chunk_grid_build(ChunkGrid *grid, const OBJMesh *mesh, float cell_size)
         if (cz >= nz)
             cz = nz - 1;
 
-        accum_push(&acc[grid_index(grid, cx, cy, cz)], i);
+        if (!accum_push(&acc[grid_index(grid, cx, cy, cz)], i))
+            goto fail;
     }
 
     int chunk_count = 0;
@@ -119,14 +135,12 @@ int chunk_grid_build(ChunkGrid *grid, const OBJMesh *mesh, float cell_size)
             chunk_count++;
     }
 
+    if (chunk_count > MAX_CHUNKS)
+        goto fail;
+
     grid->chunks = calloc((size_t)chunk_count, sizeof(WorldChunk));
     if (!grid->chunks)
-    {
-        for (int i = 0; i < total_cells; i++)
-            free(acc[i].face_indices);
-        free(acc);
-        return 1;
-    }
+        goto fail;
     grid->count = chunk_count;
     grid->capacity = chunk_count;
 
@@ -143,6 +157,8 @@ int chunk_grid_build(ChunkGrid *grid, const OBJMesh *mesh, float cell_size)
         // Collect unique vertex indices referenced by this chunk's faces
         // Use a remap table from global vertex index -> local vertex index
         int *remap = calloc((size_t)mesh->vertex_count, sizeof(int));
+        if (!remap)
+            goto fail;
         memset(remap, -1, (size_t)mesh->vertex_count * sizeof(int));
 
         int local_vert_count = 0;
@@ -160,6 +176,11 @@ int chunk_grid_build(ChunkGrid *grid, const OBJMesh *mesh, float cell_size)
         ch->vertex_count = local_vert_count;
         ch->vertices = malloc((size_t)local_vert_count * sizeof(OBJVertex));
         ch->faces = malloc((size_t)a->count * sizeof(OBJFace));
+        if (!ch->vertices || !ch->faces)
+        {
+            free(remap);
+            goto fail;
+        }
 
         // Copy vertices (remap global -> local)
         for (int f = 0; f < a->count; f++)
@@ -177,6 +198,11 @@ int chunk_grid_build(ChunkGrid *grid, const OBJMesh *mesh, float cell_size)
         int local_pos_count = 0;
         {
             int *seen = calloc((size_t)mesh->position_count, sizeof(int));
+            if (!seen)
+            {
+                free(remap);
+                goto fail;
+            }
             memset(seen, -1, (size_t)mesh->position_count * sizeof(int));
             for (int v = 0; v < local_vert_count; v++)
             {
@@ -190,6 +216,11 @@ int chunk_grid_build(ChunkGrid *grid, const OBJMesh *mesh, float cell_size)
 
         ch->position_count = local_pos_count;
         ch->cache = calloc((size_t)local_pos_count, sizeof(TransformCache));
+        if (!ch->cache)
+        {
+            free(remap);
+            goto fail;
+        }
 
         // Remap faces to local vertex indices
         for (int f = 0; f < a->count; f++)
@@ -237,6 +268,13 @@ int chunk_grid_build(ChunkGrid *grid, const OBJMesh *mesh, float cell_size)
     LOG_INFO("Chunk grid built: %d non-empty chunks (%dx%dx%d, cell=%.1f)",
              chunk_count, nx, ny, nz, cell_size);
     return 0;
+
+fail:
+    for (int i = 0; i < total_cells; i++)
+        free(acc[i].face_indices);
+    free(acc);
+    chunk_grid_free(grid);
+    return 1;
 }
 
 void chunk_grid_free(ChunkGrid *grid)

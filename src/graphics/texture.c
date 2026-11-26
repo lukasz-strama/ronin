@@ -3,6 +3,7 @@
 
 #include "graphics/texture.h"
 #include "core/log.h"
+#include <math.h>
 #include <stdlib.h>
 
 int texture_load(Texture *tex, const char *path)
@@ -16,9 +17,18 @@ int texture_load(Texture *tex, const char *path)
         return 1;
     }
 
+    if (width <= 0 || height <= 0 || (size_t)height > SIZE_MAX / (size_t)width / 4 ||
+        (size_t)height > SIZE_MAX / (size_t)width / sizeof(uint32_t))
+    {
+        LOG_ERROR("Invalid texture dimensions: %dx%d", width, height);
+        stbi_image_free(data);
+        return 1;
+    }
+
+    size_t count = (size_t)width * height;
     tex->width = width;
     tex->height = height;
-    tex->pixels = (uint32_t *)malloc(width * height * sizeof(uint32_t));
+    tex->pixels = malloc(count * sizeof(*tex->pixels));
 
     if (!tex->pixels)
     {
@@ -28,13 +38,13 @@ int texture_load(Texture *tex, const char *path)
     }
 
     // Convert RGBA to ARGB (stb loads as RGBA)
-    for (int i = 0; i < width * height; i++)
+    for (size_t i = 0; i < count; i++)
     {
         unsigned char r = data[i * 4 + 0];
         unsigned char g = data[i * 4 + 1];
         unsigned char b = data[i * 4 + 2];
         unsigned char a = data[i * 4 + 3];
-        tex->pixels[i] = (a << 24) | (r << 16) | (g << 8) | b;
+        tex->pixels[i] = ((uint32_t)a << 24) | (r << 16) | (g << 8) | b;
     }
 
     stbi_image_free(data);
@@ -57,8 +67,8 @@ void texture_free(Texture *tex)
 uint32_t texture_sample(const Texture *tex, float u, float v)
 {
     // Wrap UV coordinates
-    u = u - (int)u;
-    v = v - (int)v;
+    u = isfinite(u) ? u - truncf(u) : 0.0f;
+    v = isfinite(v) ? v - truncf(v) : 0.0f;
     if (u < 0)
         u += 1.0f;
     if (v < 0)
@@ -77,15 +87,20 @@ uint32_t texture_sample(const Texture *tex, float u, float v)
     if (y >= tex->height)
         y = tex->height - 1;
 
-    return tex->pixels[y * tex->width + x];
+    return tex->pixels[(size_t)y * tex->width + x];
 }
 
 int texture_create_checker(Texture *tex, int size, int tile_size,
                            uint32_t color1, uint32_t color2)
 {
+    if (size <= 0 || tile_size <= 0 || (size_t)size > SIZE_MAX / (size_t)size / sizeof(uint32_t))
+    {
+        LOG_ERROR("Invalid checker texture dimensions");
+        return 1;
+    }
     tex->width = size;
     tex->height = size;
-    tex->pixels = (uint32_t *)malloc(size * size * sizeof(uint32_t));
+    tex->pixels = malloc((size_t)size * size * sizeof(*tex->pixels));
 
     if (!tex->pixels)
     {
@@ -99,8 +114,8 @@ int texture_create_checker(Texture *tex, int size, int tile_size,
         {
             int tx = x / tile_size;
             int ty = y / tile_size;
-            uint32_t color = ((tx + ty) % 2 == 0) ? color1 : color2;
-            tex->pixels[y * size + x] = color;
+            uint32_t color = (((unsigned)tx + (unsigned)ty) % 2 == 0) ? color1 : color2;
+            tex->pixels[(size_t)y * size + x] = color;
         }
     }
 

@@ -4,6 +4,7 @@
 #include <float.h>
 
 static uint32_t s_transform_gen = 0;
+static uint64_t s_last_entity_id;
 
 void scene_init(Scene *scene)
 {
@@ -11,15 +12,39 @@ void scene_init(Scene *scene)
     LOG_INFO("Scene initialized (capacity: %d entities)", MAX_ENTITIES);
 }
 
-int scene_add_mesh(Scene *scene, Mesh *mesh, Vec3 position, float scale)
+static int scene_allocate_entity(Scene *scene)
 {
-    if (scene->count >= MAX_ENTITIES)
+    if (s_last_entity_id == UINT64_MAX)
     {
-        LOG_ERROR("Scene full (%d/%d), cannot add mesh entity", scene->count, MAX_ENTITIES);
+        LOG_ERROR("Entity identifiers exhausted");
         return -1;
     }
 
-    int idx = scene->count++;
+    int index = 0;
+    while (index < scene->count)
+    {
+        const Entity *entity = &scene->entities[index];
+        if (!entity->active && entity->id == 0 && !entity->chunked)
+            break;
+        index++;
+    }
+    if (index == MAX_ENTITIES)
+    {
+        LOG_ERROR("Scene full (%d/%d), cannot add entity", scene->count, MAX_ENTITIES);
+        return -1;
+    }
+    if (index == scene->count)
+        scene->count++;
+    scene->entities[index].id = ++s_last_entity_id;
+    return index;
+}
+
+int scene_add_mesh(Scene *scene, Mesh *mesh, Vec3 position, float scale)
+{
+    int idx = scene_allocate_entity(scene);
+    if (idx < 0)
+        return -1;
+
     Entity *ent = &scene->entities[idx];
 
     ent->type = ENTITY_MESH;
@@ -40,13 +65,10 @@ int scene_add_mesh(Scene *scene, Mesh *mesh, Vec3 position, float scale)
 
 int scene_add_obj(Scene *scene, OBJMesh *obj, Vec3 position, float scale)
 {
-    if (scene->count >= MAX_ENTITIES)
-    {
-        LOG_ERROR("Scene full (%d/%d), cannot add OBJ entity", scene->count, MAX_ENTITIES);
+    int idx = scene_allocate_entity(scene);
+    if (idx < 0)
         return -1;
-    }
 
-    int idx = scene->count++;
     Entity *ent = &scene->entities[idx];
 
     ent->type = ENTITY_OBJ_MESH;
@@ -76,7 +98,7 @@ void scene_set_texture(Scene *scene, int idx, Texture *tex, float uv_scale)
 {
     if (idx < 0 || idx >= scene->count)
         return;
-    scene->entities[idx].render_mode = RENDER_TEXTURED;
+    scene->entities[idx].render_mode = tex ? RENDER_TEXTURED : RENDER_FLAT_SHADED;
     scene->entities[idx].texture = tex;
     scene->entities[idx].uv_scale = uv_scale;
 }
@@ -341,17 +363,19 @@ static void render_obj_flat(const Entity *ent, Mat4 model, Mat4 vp,
             intensity = 0;
         intensity = 0.15f + intensity * 0.85f;
 
-        bool has_texture = face.texture_id >= 0 && face.texture_id < m->texture_count && m->textures != NULL;
+        const Texture *tex = ent->texture;
+        if (!tex && m->textures && face.texture_id >= 0 && face.texture_id < m->texture_count)
+            tex = &m->textures[face.texture_id];
 
-        if (has_texture)
+        if (tex)
         {
-            const Texture *tex = &m->textures[face.texture_id];
-            float u0 = m->vertices[idx[0]].u;
-            float v0 = m->vertices[idx[0]].v;
-            float u1 = m->vertices[idx[1]].u;
-            float v1 = m->vertices[idx[1]].v;
-            float u2 = m->vertices[idx[2]].u;
-            float v2 = m->vertices[idx[2]].v;
+            float uv_scale = ent->texture ? ent->uv_scale : 1.0f;
+            float u0 = m->vertices[idx[0]].u * uv_scale;
+            float v0 = m->vertices[idx[0]].v * uv_scale;
+            float u1 = m->vertices[idx[1]].u * uv_scale;
+            float v1 = m->vertices[idx[1]].v * uv_scale;
+            float u2 = m->vertices[idx[2]].u * uv_scale;
+            float v2 = m->vertices[idx[2]].v * uv_scale;
 
             ClipPolygon poly;
             poly.count = 3;

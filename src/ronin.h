@@ -5,7 +5,16 @@
 #include "core/camera.h"
 #include "core/entity.h"
 
+// Use Ronin on the SDL main thread. Only one engine may be active per process.
+// Supply a live engine to every operation except destruction and the window-open query.
 typedef struct RoninEngine RoninEngine;
+typedef struct RoninModel RoninModel;
+typedef struct RoninTexture RoninTexture;
+
+// An ID belongs to its creating engine and remains stable until the entity is destroyed.
+// Zero denotes an invalid ID or a ray miss. Destroyed IDs are never reassigned.
+typedef uint64_t RoninEntityId;
+#define RONIN_INVALID_ENTITY_ID ((RoninEntityId)0)
 
 typedef struct
 {
@@ -13,32 +22,130 @@ typedef struct
     int windowWidth, windowHeight;
     int renderWidth, renderHeight;
     bool verticalSyncEnabled;
+    int workerThreadCount; // Zero selects the available CPU count, capped by the pool.
 } RoninEngineConfiguration;
 
+typedef struct
+{
+    bool enabled;
+    float startDistance;
+    float endDistance;
+    uint32_t color; // 0xAARRGGBB
+} RoninFogConfiguration;
+
+// Creation copies the configuration. NULL selects defaults. Failure returns NULL and logs the cause.
+// Destruction releases the window, world, entities and remaining model and texture resources.
 RoninEngineConfiguration roninGetDefaultEngineConfiguration(void);
 RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration);
 void roninDestroyEngine(RoninEngine *engine);
 
+// Native handles are borrowed until engine destruction. SDL event coordinates use window pixels.
 SDL_Window *roninGetSDLWindow(RoninEngine *engine);
 SDL_Renderer *roninGetSDLRenderer(RoninEngine *engine);
 bool roninIsWindowOpen(const RoninEngine *engine);
+void roninRequestWindowClose(RoninEngine *engine);
+bool roninIsWindowFocused(const RoninEngine *engine);
+void roninGetWindowSize(const RoninEngine *engine, int *width, int *height);
+
+// Call once per loop before polling. Delta time is wall-clock seconds since the previous
+// call, including presentation and time spent paused. The first call reports zero.
 void roninBeginFrame(RoninEngine *engine);
 float roninGetFrameDeltaTime(const RoninEngine *engine);
-bool roninPollInputEvent(RoninEngine *engine, SDL_Event *event);
 
+// Poll one native event into a non-NULL output, or drain the queue when events are not needed.
+// Both track SDL quit and window-close events. The caller owns any SDL event payload it receives.
+bool roninPollInputEvent(RoninEngine *engine, SDL_Event *event);
+void roninPollInputEvents(RoninEngine *engine);
+bool roninIsKeyDown(const RoninEngine *engine, SDL_Scancode key);
+bool roninIsMouseButtonDown(const RoninEngine *engine, uint8_t button);
+void roninGetMousePosition(const RoninEngine *engine, int *x, int *y);
+bool roninSetRelativeMouseModeEnabled(RoninEngine *engine, bool enabled);
+
+// Loads Wavefront OBJ models and images supported by stb_image. NULL reports failure.
+// Handles are engine-owned and valid until unloaded or the engine is destroyed.
+// Unload returns false for foreign handles or resources still referenced by active entities.
+RoninModel *roninLoadModelFromFile(RoninEngine *engine, const char *path);
+bool roninUnloadModel(RoninEngine *engine, RoninModel *model);
+RoninTexture *roninLoadTextureFromFile(RoninEngine *engine, const char *path);
+RoninTexture *roninCreateCheckerboardTexture(RoninEngine *engine, int size, int tileSize,
+                                              uint32_t firstColor, uint32_t secondColor);
+bool roninUnloadTexture(RoninEngine *engine, RoninTexture *texture);
+
+// World space is left-handed, with +X right, +Y up, and +Z forward at camera yaw zero.
+// Entity operations returning bool report invalid arguments or IDs with false.
+// Creation returns RONIN_INVALID_ENTITY_ID on failure. Scale must be finite and positive.
+RoninEntityId roninCreateEntityFromModel(RoninEngine *engine, const RoninModel *model,
+                                         Vec3 position, float scale);
+bool roninDestroyEntity(RoninEngine *engine, RoninEntityId entity);
+bool roninGetEntityPosition(const RoninEngine *engine, RoninEntityId entity, Vec3 *position);
+bool roninSetEntityPosition(RoninEngine *engine, RoninEntityId entity, Vec3 position);
+bool roninSetEntityRotation(RoninEngine *engine, RoninEntityId entity, Vec3 radians);
+bool roninSetEntityRotationSpeed(RoninEngine *engine, RoninEntityId entity, Vec3 radiansPerSecond);
+bool roninSetEntityScale(RoninEngine *engine, RoninEntityId entity, float scale);
+bool roninGetEntityBounds(const RoninEngine *engine, RoninEntityId entity, AABB *bounds);
+bool roninSetEntityPickable(RoninEngine *engine, RoninEntityId entity, bool pickable);
+// NULL clears the override and restores the model materials or untextured mesh.
+bool roninSetEntityTexture(RoninEngine *engine, RoninEntityId entity,
+                           const RoninTexture *texture, float textureCoordinateScale);
+
+// Camera orientation and vertical field of view are in radians. Pitch is clamped away
+// from the poles. With collision enabled, movement slides along obstacles on the X/Z plane.
+// A blocked move can partially succeed and returns false. Gravity never runs automatically.
+Vec3 roninGetCameraPosition(const RoninEngine *engine);
+Vec3 roninGetCameraForwardDirection(const RoninEngine *engine);
+bool roninSetCameraPosition(RoninEngine *engine, Vec3 position);
+bool roninSetCameraOrientation(RoninEngine *engine, float yaw, float pitch);
+bool roninRotateCamera(RoninEngine *engine, float deltaYaw, float deltaPitch);
+bool roninSetCameraFieldOfView(RoninEngine *engine, float verticalRadians);
+void roninSetCameraCollisionEnabled(RoninEngine *engine, bool enabled);
+bool roninMoveCameraWithCollision(RoninEngine *engine, Vec3 displacement);
+
+// Borrowed lower-level scene and camera access for specialized drawing and collision.
+// Preserve engine-managed resource references and entity IDs when using these structures.
 Camera *roninGetCamera(RoninEngine *engine);
 Scene *roninGetScene(RoninEngine *engine);
 Mat4 roninGetViewProjectionMatrix(RoninEngine *engine);
-Ray roninGetScreenRay(RoninEngine *engine, int x, int y);
 
+// Screen coordinates are framebuffer pixels from the top-left. Ray casts test pickable
+// entity bounds; distance (if supplied) is in world units and written only on a hit.
+Ray roninGetScreenRay(RoninEngine *engine, int x, int y);
+RoninEntityId roninCastRay(const RoninEngine *engine, Ray ray, float *distance);
+
+// Replace the static OBJ world and its collision data. Failure retains the current world.
+// Loading or unloading world geometry leaves entities and the camera pose intact.
 bool roninLoadWorldGeometryFromFile(RoninEngine *engine, const char *path);
+void roninUnloadWorldGeometry(RoninEngine *engine);
+// Advance entity animation by the supplied nonnegative time in seconds.
 void roninUpdateScene(RoninEngine *engine, float deltaTime);
+
+// Render resolution is independent of window size. Only change it between rendered frames.
+// Failed changes retain the previous buffers and projection. Width and height outputs are optional.
 bool roninSetRenderResolution(RoninEngine *engine, int width, int height);
+void roninGetRenderResolution(const RoninEngine *engine, int *width, int *height);
+bool roninSetVerticalSyncEnabled(RoninEngine *engine, bool enabled);
+bool roninIsVerticalSyncEnabled(const RoninEngine *engine);
 void roninSetFrustumCullingEnabled(RoninEngine *engine, bool enabled);
 void roninSetBackfaceCullingEnabled(RoninEngine *engine, bool enabled);
 void roninSetWireframeEnabled(RoninEngine *engine, bool enabled);
+bool roninSetLightDirection(RoninEngine *engine, Vec3 direction);
+
+// SIMD and multithreading are independent. Enabling an unavailable mode returns false.
+// A partially created worker pool remains usable; query the resulting count after a failure.
+bool roninSetSIMDEnabled(RoninEngine *engine, bool enabled);
+bool roninSetMultithreadingEnabled(RoninEngine *engine, bool enabled);
+bool roninIsMultithreadingEnabled(const RoninEngine *engine);
+bool roninSetWorkerThreadCount(RoninEngine *engine, int count);
+int roninGetWorkerThreadCount(const RoninEngine *engine);
+bool roninSetFogConfiguration(RoninEngine *engine, RoninFogConfiguration configuration);
+RoninFogConfiguration roninGetFogConfiguration(const RoninEngine *engine);
+void roninSetSkyboxColors(RoninEngine *engine, uint32_t topColor, uint32_t bottomColor);
+
+// Rendering clears the frame and waits for all workers. Call Present after RenderScene
+// when inserting low-level overlays, or use RenderFrame to perform both.
+// Presentation returns false on failure. Statistics describe the most recent RenderScene.
 void roninRenderScene(RoninEngine *engine);
 bool roninPresentFrame(RoninEngine *engine);
+bool roninRenderFrame(RoninEngine *engine);
 RenderStats roninGetRenderingStatistics(const RoninEngine *engine);
 
 #endif

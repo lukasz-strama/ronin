@@ -25,6 +25,7 @@ typedef enum
 
 typedef struct
 {
+    uint64_t id;
     EntityType type;
     RenderMode render_mode;
     union
