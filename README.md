@@ -48,6 +48,9 @@ To build the executable:
 make
 ```
 
+The default build enables compiler and link-time optimization. Run `make bench`
+for repeatable CPU rendering measurements and `make test` for rendering checks.
+
 ## Configuration
 Runtime configuration parameters can be modified via the internal console, accessed by pressing the tilde (`~`) key.
 
