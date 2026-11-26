@@ -207,4 +207,25 @@ bool roninPresentFrame(RoninEngine *engine);
 bool roninRenderFrame(RoninEngine *engine);
 RenderStats roninGetRenderingStatistics(const RoninEngine *engine);
 
+// Draw after RenderScene and before PresentFrame. Drawing uses top-left framebuffer
+// pixels and 0xAARRGGBB colors. Lines include both endpoints. Rectangle extents are
+// widths and heights. Drawing is clipped to the framebuffer and leaves depth intact.
+void roninDrawPixel(RoninEngine *engine, int x, int y, uint32_t color);
+void roninDrawLine(RoninEngine *engine, int x1, int y1, int x2, int y2, uint32_t color);
+void roninDrawRectangle(RoninEngine *engine, int x, int y, int width, int height, uint32_t color);
+void roninDrawFilledRectangle(RoninEngine *engine, int x, int y, int width, int height, uint32_t color);
+// Text uses the built-in 8x8 printable ASCII font. Unsupported bytes advance one cell.
+void roninDrawText(RoninEngine *engine, const char *text, int x, int y, uint32_t color);
+void roninDrawTextClipped(RoninEngine *engine, const char *text, int x, int y,
+                          int clipX, int clipY, int clipWidth, int clipHeight, uint32_t color);
+void roninMeasureText(const RoninEngine *engine, const char *text, int *width, int *height);
+// Copy a texture into the destination rectangle with nearest sampling. Fully
+// transparent pixels are skipped. Returns false for invalid textures or dimensions.
+bool roninDrawTexture(RoninEngine *engine, const RoninTexture *texture, int x, int y, int width, int height);
+void roninDrawCrosshair(RoninEngine *engine, uint32_t color);
+void roninGetRenderCenter(const RoninEngine *engine, int *x, int *y);
+// Debug overlays use world coordinates and the current camera projection.
+void roninDraw3DLine(RoninEngine *engine, Vec3 start, Vec3 end, uint32_t color);
+void roninDrawBoundingBox(RoninEngine *engine, AABB bounds, uint32_t color);
+
 #endif

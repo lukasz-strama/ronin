@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <float.h>
 #include <limits.h>
+#include <math.h>
 
 static uint32_t *g_framebuffer = NULL;
 static float *g_zbuffer = NULL;
@@ -214,32 +215,59 @@ void render_set_pixel(int x, int y, uint32_t color)
     }
 }
 
-// Bresenham's line algorithm
+// Skip offscreen steps on the major axis while keeping Bresenham's error phase.
 void render_draw_line(int x0, int y0, int x1, int y1, uint32_t color)
 {
-    int dx = abs(x1 - x0);
-    int dy = abs(y1 - y0);
-    int sx = (x0 < x1) ? 1 : -1;
-    int sy = (y0 < y1) ? 1 : -1;
-    int err = dx - dy;
-
-    while (1)
+    int64_t dx = llabs((int64_t)x1 - x0);
+    int64_t dy = llabs((int64_t)y1 - y0);
+    if (dx == 0 && dy == 0)
     {
         render_set_pixel(x0, y0, color);
+        return;
+    }
+    if ((x0 < 0 && x1 < 0) || (y0 < 0 && y1 < 0) ||
+        (x0 >= RENDER_WIDTH && x1 >= RENDER_WIDTH) ||
+        (y0 >= RENDER_HEIGHT && y1 >= RENDER_HEIGHT))
+        return;
 
-        if (x0 == x1 && y0 == y1)
-            break;
+    int sx = x0 < x1 ? 1 : -1;
+    int sy = y0 < y1 ? 1 : -1;
+    bool x_major = dx >= dy;
+    int64_t major = x_major ? dx : dy;
+    int64_t minor = x_major ? dy : dx;
+    int64_t start = x_major ? x0 : y0;
+    int direction = x_major ? sx : sy;
+    int limit = (x_major ? RENDER_WIDTH : RENDER_HEIGHT) - 1;
+    int64_t first = direction > 0 ? -start : start - limit;
+    int64_t last = direction > 0 ? limit - start : start;
+    if (first < 0)
+        first = 0;
+    if (last > major)
+        last = major;
+    if (first > last)
+        return;
 
-        int e2 = 2 * err;
+    int64_t bias = (major - 1) / 2;
+    uint64_t phase = (uint64_t)first * (uint64_t)minor + (uint64_t)bias;
+    int64_t minor_steps = (int64_t)(phase / (uint64_t)major);
+    int64_t residual = bias - (int64_t)(phase % (uint64_t)major);
+    int64_t err = dx - dy + (x_major ? residual : -residual);
+    int64_t x = x0 + sx * (x_major ? first : minor_steps);
+    int64_t y = y0 + sy * (x_major ? minor_steps : first);
+
+    for (int64_t step = first; step <= last; step++)
+    {
+        render_set_pixel((int)x, (int)y, color);
+        int64_t e2 = 2 * err;
         if (e2 > -dy)
         {
             err -= dy;
-            x0 += sx;
+            x += sx;
         }
         if (e2 < dx)
         {
             err += dx;
-            y0 += sy;
+            y += sy;
         }
     }
 }
@@ -722,6 +750,31 @@ static bool clip_line_near(Vec4 *a, Vec4 *b)
 #undef NEAR_W
 }
 
+static int screen_coordinate(float value)
+{
+    if (value >= (float)INT_MAX)
+        return INT_MAX;
+    if (value <= (float)INT_MIN)
+        return INT_MIN;
+    return (int)value;
+}
+
+static void draw_projected_line(Vec4 a, Vec4 b, uint32_t color)
+{
+    if (!clip_line_near(&a, &b))
+        return;
+
+    float inv_wa = 1.0f / a.w;
+    float inv_wb = 1.0f / b.w;
+    float x0 = (a.x * inv_wa + 1.0f) * 0.5f * RENDER_WIDTH;
+    float y0 = (1.0f - a.y * inv_wa) * 0.5f * RENDER_HEIGHT;
+    float x1 = (b.x * inv_wb + 1.0f) * 0.5f * RENDER_WIDTH;
+    float y1 = (1.0f - b.y * inv_wb) * 0.5f * RENDER_HEIGHT;
+    if (isfinite(x0) && isfinite(y0) && isfinite(x1) && isfinite(y1))
+        render_draw_line(screen_coordinate(x0), screen_coordinate(y0),
+                         screen_coordinate(x1), screen_coordinate(y1), color);
+}
+
 void render_draw_aabb(AABB box, Mat4 vp, uint32_t color)
 {
     Vec3 corners[8] = {
@@ -756,20 +809,7 @@ void render_draw_aabb(AABB box, Mat4 vp, uint32_t color)
 
     for (int i = 0; i < 12; i++)
     {
-        Vec4 a = clip_verts[edges[i][0]];
-        Vec4 b = clip_verts[edges[i][1]];
-
-        if (!clip_line_near(&a, &b))
-            continue;
-
-        float inv_wa = 1.0f / a.w;
-        float inv_wb = 1.0f / b.w;
-        int x0 = (int)((a.x * inv_wa + 1.0f) * 0.5f * RENDER_WIDTH);
-        int y0 = (int)((1.0f - a.y * inv_wa) * 0.5f * RENDER_HEIGHT);
-        int x1 = (int)((b.x * inv_wb + 1.0f) * 0.5f * RENDER_WIDTH);
-        int y1 = (int)((1.0f - b.y * inv_wb) * 0.5f * RENDER_HEIGHT);
-
-        render_draw_line(x0, y0, x1, y1, color);
+        draw_projected_line(clip_verts[edges[i][0]], clip_verts[edges[i][1]], color);
     }
 }
 
@@ -778,17 +818,7 @@ void render_draw_3d_line(Vec3 start, Vec3 end, Mat4 vp, uint32_t color)
     Vec4 a = mat4_mul_vec4(vp, vec4_from_vec3(start, 1.0f));
     Vec4 b = mat4_mul_vec4(vp, vec4_from_vec3(end, 1.0f));
 
-    if (!clip_line_near(&a, &b))
-        return;
-
-    float inv_wa = 1.0f / a.w;
-    float inv_wb = 1.0f / b.w;
-    int x0 = (int)((a.x * inv_wa + 1.0f) * 0.5f * RENDER_WIDTH);
-    int y0 = (int)((1.0f - a.y * inv_wa) * 0.5f * RENDER_HEIGHT);
-    int x1 = (int)((b.x * inv_wb + 1.0f) * 0.5f * RENDER_WIDTH);
-    int y1 = (int)((1.0f - b.y * inv_wb) * 0.5f * RENDER_HEIGHT);
-
-    render_draw_line(x0, y0, x1, y1, color);
+    draw_projected_line(a, b, color);
 }
 
 static void tile_fill_z(const RenderCmd *cmd,

@@ -172,48 +172,74 @@ void hud_font_free(Font *font)
 
 void hud_blit_rect(int x, int y, int w, int h, uint32_t color)
 {
-    for (int py = y; py < y + h; py++)
+    int64_t right = (int64_t)x + w;
+    int64_t bottom = (int64_t)y + h;
+    if (right > RENDER_WIDTH)
+        right = RENDER_WIDTH;
+    if (bottom > RENDER_HEIGHT)
+        bottom = RENDER_HEIGHT;
+    for (int py = y < 0 ? 0 : y; py < bottom; py++)
     {
-        for (int px = x; px < x + w; px++)
-        {
+        for (int px = x < 0 ? 0 : x; px < right; px++)
             render_set_pixel(px, py, color);
+    }
+}
+
+static void draw_clipped_char(const Font *font, int x, int y, char c,
+                              int left, int top, int right, int bottom, uint32_t color)
+{
+    if (c < FONT_FIRST_CHAR || c > FONT_LAST_CHAR)
+        return;
+
+    int index = c - FONT_FIRST_CHAR;
+    int ox = index % font->cols * FONT_GLYPH_W;
+    int oy = index / font->cols * FONT_GLYPH_H;
+    for (int py = 0; py < FONT_GLYPH_H; py++)
+    {
+        if (y + py < top || y + py >= bottom)
+            continue;
+        for (int px = 0; px < FONT_GLYPH_W; px++)
+        {
+            if (x + px < left || x + px >= right)
+                continue;
+            uint32_t pixel = font->atlas.pixels[(oy + py) * font->atlas.width + ox + px];
+            if (pixel & 0x00FFFFFF)
+                render_set_pixel(x + px, y + py, color);
         }
     }
 }
 
 void hud_draw_char(const Font *font, int x, int y, char c, uint32_t color)
 {
-    if (c < FONT_FIRST_CHAR || c > FONT_LAST_CHAR)
+    if (x > -FONT_GLYPH_W && x < RENDER_WIDTH && y > -FONT_GLYPH_H && y < RENDER_HEIGHT)
+        draw_clipped_char(font, x, y, c, 0, 0, RENDER_WIDTH, RENDER_HEIGHT, color);
+}
+
+void hud_draw_text_clipped(const Font *font, int x, int y, const char *text,
+                           int clip_x, int clip_y, int clip_width, int clip_height, uint32_t color)
+{
+    int64_t right_edge = (int64_t)clip_x + clip_width;
+    int64_t bottom_edge = (int64_t)clip_y + clip_height;
+    int left = clip_x < 0 ? 0 : clip_x;
+    int top = clip_y < 0 ? 0 : clip_y;
+    if (!text || right_edge <= left || bottom_edge <= top ||
+        left >= RENDER_WIDTH || top >= RENDER_HEIGHT)
+        return;
+    int right = right_edge > RENDER_WIDTH ? RENDER_WIDTH : (int)right_edge;
+    int bottom = bottom_edge > RENDER_HEIGHT ? RENDER_HEIGHT : (int)bottom_edge;
+    if (y >= bottom || (int64_t)y + FONT_GLYPH_H <= top)
         return;
 
-    int index = c - FONT_FIRST_CHAR;
-    int col = index % font->cols;
-    int row = index / font->cols;
-    int ox = col * FONT_GLYPH_W;
-    int oy = row * FONT_GLYPH_H;
-
-    for (int py = 0; py < FONT_GLYPH_H; py++)
+    for (int64_t cursor = x; *text && cursor < right; text++, cursor += FONT_GLYPH_W)
     {
-        for (int px = 0; px < FONT_GLYPH_W; px++)
-        {
-            uint32_t atlas_pixel =
-                font->atlas.pixels[(oy + py) * font->atlas.width + (ox + px)];
-            if (atlas_pixel & 0x00FFFFFF)
-            {
-                render_set_pixel(x + px, y + py, color);
-            }
-        }
+        if (cursor + FONT_GLYPH_W > left)
+            draw_clipped_char(font, (int)cursor, y, *text, left, top, right, bottom, color);
     }
 }
 
 void hud_draw_text(const Font *font, int x, int y, const char *text, uint32_t color)
 {
-    int cursor_x = x;
-    for (int i = 0; text[i] != '\0'; i++)
-    {
-        hud_draw_char(font, cursor_x, y, text[i], color);
-        cursor_x += FONT_GLYPH_W;
-    }
+    hud_draw_text_clipped(font, x, y, text, 0, 0, RENDER_WIDTH, RENDER_HEIGHT, color);
 }
 
 void hud_draw_crosshair(uint32_t color)

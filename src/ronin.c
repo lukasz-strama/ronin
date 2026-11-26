@@ -4,6 +4,7 @@
 #include "core/log.h"
 #include "core/threads.h"
 #include "graphics/render.h"
+#include "graphics/hud.h"
 
 #include <float.h>
 #include <limits.h>
@@ -46,6 +47,7 @@ struct RoninEngine
     ChunkGrid chunk_grid;
     Vec3 light_direction;
     RenderStats statistics;
+    Font default_font;
     uint64_t previous_frame_counter;
     uint64_t counter_frequency;
     float frame_delta_time;
@@ -185,6 +187,12 @@ RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration)
         return NULL;
     }
 
+    if (hud_font_init(&engine->default_font) != 0)
+    {
+        roninDestroyEngine(engine);
+        return NULL;
+    }
+
     int workers = configuration->workerThreadCount;
     if (workers == 0)
         workers = SDL_GetCPUCount();
@@ -228,6 +236,7 @@ void roninDestroyEngine(RoninEngine *engine)
 
     threadpool_shutdown();
     render_shutdown();
+    hud_font_free(&engine->default_font);
     roninUnloadWorldGeometry(engine);
     while (engine->models)
     {
@@ -1428,4 +1437,119 @@ bool roninRenderFrame(RoninEngine *engine)
 RenderStats roninGetRenderingStatistics(const RoninEngine *engine)
 {
     return engine->statistics;
+}
+
+void roninDrawPixel(RoninEngine *engine, int x, int y, uint32_t color)
+{
+    if (engine->has_rendered_frame)
+        render_set_pixel(x, y, color);
+}
+
+void roninDrawLine(RoninEngine *engine, int x1, int y1, int x2, int y2, uint32_t color)
+{
+    if (engine->has_rendered_frame)
+        render_draw_line(x1, y1, x2, y2, color);
+}
+
+void roninDrawRectangle(RoninEngine *engine, int x, int y, int width, int height, uint32_t color)
+{
+    if (!engine->has_rendered_frame || width <= 0 || height <= 0)
+        return;
+
+    int right = clamp_to_int((int64_t)x + width - 1);
+    int bottom = clamp_to_int((int64_t)y + height - 1);
+    render_draw_line(x, y, right, y, color);
+    render_draw_line(right, y, right, bottom, color);
+    render_draw_line(right, bottom, x, bottom, color);
+    render_draw_line(x, bottom, x, y, color);
+}
+
+void roninDrawFilledRectangle(RoninEngine *engine, int x, int y, int width, int height, uint32_t color)
+{
+    if (engine->has_rendered_frame && width > 0 && height > 0)
+        hud_blit_rect(x, y, width, height, color);
+}
+
+void roninDrawText(RoninEngine *engine, const char *text, int x, int y, uint32_t color)
+{
+    if (engine->has_rendered_frame)
+        hud_draw_text(&engine->default_font, x, y, text, color);
+}
+
+void roninDrawTextClipped(RoninEngine *engine, const char *text, int x, int y,
+                          int clipX, int clipY, int clipWidth, int clipHeight, uint32_t color)
+{
+    if (engine->has_rendered_frame)
+        hud_draw_text_clipped(&engine->default_font, x, y, text,
+                              clipX, clipY, clipWidth, clipHeight, color);
+}
+
+void roninMeasureText(const RoninEngine *engine, const char *text, int *width, int *height)
+{
+    (void)engine;
+    size_t length = text ? strlen(text) : 0;
+    if (width)
+        *width = length > INT_MAX / FONT_GLYPH_W ? INT_MAX : (int)length * FONT_GLYPH_W;
+    if (height)
+        *height = length > 0 ? FONT_GLYPH_H : 0;
+}
+
+bool roninDrawTexture(RoninEngine *engine, const RoninTexture *texture, int x, int y, int width, int height)
+{
+    if (!engine->has_rendered_frame || width <= 0 || height <= 0)
+        return false;
+
+    const RoninTexture *owned = engine->textures;
+    while (owned && owned != texture)
+        owned = owned->next;
+    if (!owned)
+        return false;
+
+    const Texture *image = &owned->image;
+    int64_t right = (int64_t)x + width;
+    int64_t bottom = (int64_t)y + height;
+    if (right > RENDER_WIDTH)
+        right = RENDER_WIDTH;
+    if (bottom > RENDER_HEIGHT)
+        bottom = RENDER_HEIGHT;
+
+    for (int py = y < 0 ? 0 : y; py < bottom; py++)
+    {
+        size_t source_y = ((int64_t)py - y) * image->height / height;
+        for (int px = x < 0 ? 0 : x; px < right; px++)
+        {
+            size_t source_x = ((int64_t)px - x) * image->width / width;
+            uint32_t color = image->pixels[source_y * image->width + source_x];
+            if (color >> 24)
+                render_set_pixel(px, py, color);
+        }
+    }
+    return true;
+}
+
+void roninDrawCrosshair(RoninEngine *engine, uint32_t color)
+{
+    if (engine->has_rendered_frame)
+        hud_draw_crosshair(color);
+}
+
+void roninGetRenderCenter(const RoninEngine *engine, int *x, int *y)
+{
+    (void)engine;
+    if (x)
+        *x = RENDER_WIDTH / 2;
+    if (y)
+        *y = RENDER_HEIGHT / 2;
+}
+
+void roninDraw3DLine(RoninEngine *engine, Vec3 start, Vec3 end, uint32_t color)
+{
+    if (engine->has_rendered_frame && finite_vector(start) && finite_vector(end))
+        render_draw_3d_line(start, end, roninGetViewProjectionMatrix(engine), color);
+}
+
+void roninDrawBoundingBox(RoninEngine *engine, AABB bounds, uint32_t color)
+{
+    if (engine->has_rendered_frame && finite_vector(bounds.min) && finite_vector(bounds.max))
+        render_draw_aabb(bounds, roninGetViewProjectionMatrix(engine), color);
 }

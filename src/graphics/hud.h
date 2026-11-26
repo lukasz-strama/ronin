@@ -20,6 +20,8 @@ void hud_font_free(Font *font);
 void hud_blit_rect(int x, int y, int w, int h, uint32_t color);
 void hud_draw_char(const Font *font, int x, int y, char c, uint32_t color);
 void hud_draw_text(const Font *font, int x, int y, const char *text, uint32_t color);
+void hud_draw_text_clipped(const Font *font, int x, int y, const char *text,
+                           int clip_x, int clip_y, int clip_width, int clip_height, uint32_t color);
 void hud_draw_crosshair(uint32_t color);
 
 #endif
