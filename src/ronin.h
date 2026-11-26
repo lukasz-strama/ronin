@@ -106,17 +106,44 @@ bool roninSetEntityTexture(RoninEngine *engine, RoninEntityId entity,
 // For procedural meshes, choose world XZ projection or the model's own UVs.
 bool roninSetEntityWorldSpaceTextureEnabled(RoninEngine *engine, RoninEntityId entity, bool enabled);
 
-// Camera orientation and vertical field of view are in radians. Pitch is clamped away
-// from the poles. With collision enabled, movement slides along obstacles on the X/Z plane.
-// A blocked move can partially succeed and returns false. Gravity never runs automatically.
+// Yaw, pitch and the vertical field of view are in radians. Pitch is clamped away from
+// the poles. A target is a world position and must differ from the camera position.
 Vec3 roninGetCameraPosition(const RoninEngine *engine);
 Vec3 roninGetCameraForwardDirection(const RoninEngine *engine);
+Vec3 roninGetCameraRightDirection(const RoninEngine *engine);
+Vec3 roninGetCameraUpDirection(const RoninEngine *engine);
+void roninGetCameraOrientation(const RoninEngine *engine, float *yaw, float *pitch);
+float roninGetCameraFieldOfView(const RoninEngine *engine);
 bool roninSetCameraPosition(RoninEngine *engine, Vec3 position);
 bool roninSetCameraOrientation(RoninEngine *engine, float yaw, float pitch);
+bool roninSetCameraTarget(RoninEngine *engine, Vec3 target);
 bool roninRotateCamera(RoninEngine *engine, float deltaYaw, float deltaPitch);
 bool roninSetCameraFieldOfView(RoninEngine *engine, float verticalRadians);
-void roninSetCameraCollisionEnabled(RoninEngine *engine, bool enabled);
+
+// Movement uses world units. With collision enabled, movement slides on XZ and
+// ignores displacement.y. A blocked move can partially succeed and returns false.
+// MoveCameraUp uses world +Y and returns false in collision mode.
+bool roninMoveCamera(RoninEngine *engine, Vec3 displacement);
+bool roninMoveCameraForward(RoninEngine *engine, float distance);
+bool roninMoveCameraRight(RoninEngine *engine, float distance);
+bool roninMoveCameraUp(RoninEngine *engine, float distance);
+// Compatibility entry point with the same semantics as roninMoveCamera.
 bool roninMoveCameraWithCollision(RoninEngine *engine, Vec3 displacement);
+bool roninIsCameraCollisionEnabled(const RoninEngine *engine);
+void roninSetCameraCollisionEnabled(RoninEngine *engine, bool enabled);
+// Fly speed is an application-controlled setting in world units per second.
+float roninGetCameraFlySpeed(const RoninEngine *engine);
+bool roninSetCameraFlySpeed(RoninEngine *engine, float speed);
+// Manual AABBs affect horizontal movement. Clearing them leaves the world grid intact.
+bool roninAddCameraCollider(RoninEngine *engine, AABB bounds);
+void roninClearCameraColliders(RoninEngine *engine);
+int roninGetCameraColliderCount(const RoninEngine *engine);
+bool roninGetCameraColliderBounds(const RoninEngine *engine, int index, AABB *bounds);
+// Call explicitly with a finite nonnegative time in seconds. Fly mode skips gravity.
+// Jump succeeds only when grounded with collision enabled.
+bool roninApplyGravityToCamera(RoninEngine *engine, float deltaTime);
+bool roninMakeCameraJump(RoninEngine *engine);
+bool roninIsCameraGrounded(const RoninEngine *engine);
 
 // Borrowed lower-level scene and camera access for specialized drawing and collision.
 // Preserve engine-managed resource references and entity IDs when using these structures.

@@ -5,6 +5,7 @@
 #include "core/threads.h"
 #include "graphics/render.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 
@@ -797,6 +798,29 @@ Vec3 roninGetCameraForwardDirection(const RoninEngine *engine)
     return engine->camera.direction;
 }
 
+Vec3 roninGetCameraRightDirection(const RoninEngine *engine)
+{
+    return engine->camera.right;
+}
+
+Vec3 roninGetCameraUpDirection(const RoninEngine *engine)
+{
+    return vec3_normalize(vec3_cross(engine->camera.direction, engine->camera.right));
+}
+
+void roninGetCameraOrientation(const RoninEngine *engine, float *yaw, float *pitch)
+{
+    if (yaw)
+        *yaw = engine->camera.yaw;
+    if (pitch)
+        *pitch = engine->camera.pitch;
+}
+
+float roninGetCameraFieldOfView(const RoninEngine *engine)
+{
+    return engine->field_of_view;
+}
+
 bool roninSetCameraPosition(RoninEngine *engine, Vec3 position)
 {
     if (!finite_vector(position))
@@ -817,6 +841,23 @@ bool roninSetCameraOrientation(RoninEngine *engine, float yaw, float pitch)
     return true;
 }
 
+bool roninSetCameraTarget(RoninEngine *engine, Vec3 target)
+{
+    if (!finite_vector(target))
+        return false;
+
+    Vec3 position = engine->camera.position;
+    double x = (double)target.x - position.x;
+    double y = (double)target.y - position.y;
+    double z = (double)target.z - position.z;
+    double horizontal = hypot(x, z);
+    if (horizontal == 0.0 && y == 0.0)
+        return false;
+
+    float yaw = horizontal == 0.0 ? engine->camera.yaw : (float)atan2(x, z);
+    return roninSetCameraOrientation(engine, yaw, (float)atan2(y, horizontal));
+}
+
 bool roninRotateCamera(RoninEngine *engine, float deltaYaw, float deltaPitch)
 {
     return roninSetCameraOrientation(engine, engine->camera.yaw + deltaYaw, engine->camera.pitch + deltaPitch);
@@ -833,15 +874,109 @@ bool roninSetCameraFieldOfView(RoninEngine *engine, float verticalRadians)
     return true;
 }
 
+bool roninMoveCamera(RoninEngine *engine, Vec3 displacement)
+{
+    return finite_vector(vec3_add(engine->camera.position, displacement)) &&
+           camera_try_move(&engine->camera, displacement);
+}
+
+bool roninMoveCameraForward(RoninEngine *engine, float distance)
+{
+    return roninMoveCamera(engine, vec3_mul(engine->camera.direction, distance));
+}
+
+bool roninMoveCameraRight(RoninEngine *engine, float distance)
+{
+    return roninMoveCamera(engine, vec3_mul(engine->camera.right, distance));
+}
+
+bool roninMoveCameraUp(RoninEngine *engine, float distance)
+{
+    return engine->camera.fly_mode && roninMoveCamera(engine, (Vec3){0, distance, 0});
+}
+
+bool roninMoveCameraWithCollision(RoninEngine *engine, Vec3 displacement)
+{
+    return roninMoveCamera(engine, displacement);
+}
+
+bool roninIsCameraCollisionEnabled(const RoninEngine *engine)
+{
+    return !engine->camera.fly_mode;
+}
+
 void roninSetCameraCollisionEnabled(RoninEngine *engine, bool enabled)
 {
     engine->camera.fly_mode = !enabled;
 }
 
-bool roninMoveCameraWithCollision(RoninEngine *engine, Vec3 displacement)
+float roninGetCameraFlySpeed(const RoninEngine *engine)
 {
-    return finite_vector(vec3_add(engine->camera.position, displacement)) &&
-           camera_try_move(&engine->camera, displacement);
+    return engine->camera.fly_speed;
+}
+
+bool roninSetCameraFlySpeed(RoninEngine *engine, float speed)
+{
+    if (!isfinite(speed) || speed <= 0.0f)
+        return false;
+
+    engine->camera.fly_speed = speed;
+    return true;
+}
+
+bool roninAddCameraCollider(RoninEngine *engine, AABB bounds)
+{
+    if (!finite_vector(bounds.min) || !finite_vector(bounds.max) ||
+        bounds.min.x > bounds.max.x || bounds.min.y > bounds.max.y || bounds.min.z > bounds.max.z ||
+        engine->camera.collider_count >= MAX_COLLIDERS)
+        return false;
+
+    camera_add_collider(&engine->camera, bounds);
+    return true;
+}
+
+void roninClearCameraColliders(RoninEngine *engine)
+{
+    engine->camera.collider_count = 0;
+}
+
+int roninGetCameraColliderCount(const RoninEngine *engine)
+{
+    return engine->camera.collider_count;
+}
+
+bool roninGetCameraColliderBounds(const RoninEngine *engine, int index, AABB *bounds)
+{
+    if (!bounds || index < 0 || index >= engine->camera.collider_count)
+        return false;
+
+    *bounds = engine->camera.colliders[index];
+    return true;
+}
+
+bool roninApplyGravityToCamera(RoninEngine *engine, float deltaTime)
+{
+    if (!isfinite(deltaTime) || deltaTime < 0.0f ||
+        (double)fabsf(engine->camera.position.y) +
+            (double)fmaxf(30.0f, fabsf(engine->camera.velocity_y)) * deltaTime > FLT_MAX)
+        return false;
+
+    camera_apply_gravity(&engine->camera, deltaTime);
+    return true;
+}
+
+bool roninMakeCameraJump(RoninEngine *engine)
+{
+    if (!roninIsCameraGrounded(engine))
+        return false;
+
+    camera_jump(&engine->camera);
+    return true;
+}
+
+bool roninIsCameraGrounded(const RoninEngine *engine)
+{
+    return !engine->camera.fly_mode && engine->camera.grounded;
 }
 
 Camera *roninGetCamera(RoninEngine *engine)
