@@ -16,18 +16,18 @@ SRC     = src/ronin.c \
           src/core/camera.c \
           src/core/obj_loader.c \
           src/core/entity.c \
+          src/core/level.c \
           src/core/collision_grid.c \
           src/core/chunk.c \
           src/core/threads.c \
           src/math/math.c \
           src/graphics/render.c \
           src/graphics/clip.c \
-          src/graphics/texture.c
+          src/graphics/texture.c \
+          src/graphics/mesh.c \
+          src/graphics/hud.c
 
-DEMO_SRC = src/core/console.c \
-           src/core/level.c \
-           src/graphics/mesh.c \
-           src/graphics/hud.c
+DEMO_SRC = src/core/console.c
 
 OBJDIR  = build
 OBJ     = $(patsubst src/%.c,$(OBJDIR)/%.o,$(SRC))
