@@ -77,12 +77,23 @@ bool roninUnloadTexture(RoninEngine *engine, RoninTexture *texture);
 RoninEntityId roninCreateEntityFromModel(RoninEngine *engine, const RoninModel *model,
                                          Vec3 position, float scale);
 bool roninDestroyEntity(RoninEngine *engine, RoninEntityId entity);
+bool roninIsEntityValid(const RoninEngine *engine, RoninEntityId entity);
+// Enumeration uses dense, zero-based indices over active entities. Indices may change
+// after creation or destruction. Store entity IDs to refer to entities across changes.
+int roninGetEntityCount(const RoninEngine *engine);
+RoninEntityId roninGetEntityIdAtIndex(const RoninEngine *engine, int index);
 bool roninGetEntityPosition(const RoninEngine *engine, RoninEntityId entity, Vec3 *position);
 bool roninSetEntityPosition(RoninEngine *engine, RoninEntityId entity, Vec3 position);
+bool roninMoveEntity(RoninEngine *engine, RoninEntityId entity, Vec3 displacement);
+bool roninGetEntityRotation(const RoninEngine *engine, RoninEntityId entity, Vec3 *value);
 bool roninSetEntityRotation(RoninEngine *engine, RoninEntityId entity, Vec3 radians);
+bool roninRotateEntity(RoninEngine *engine, RoninEntityId entity, Vec3 radians);
+bool roninGetEntityRotationSpeed(const RoninEngine *engine, RoninEntityId entity, Vec3 *value);
 bool roninSetEntityRotationSpeed(RoninEngine *engine, RoninEntityId entity, Vec3 radiansPerSecond);
+bool roninGetEntityScale(const RoninEngine *engine, RoninEntityId entity, float *value);
 bool roninSetEntityScale(RoninEngine *engine, RoninEntityId entity, float scale);
 bool roninGetEntityBounds(const RoninEngine *engine, RoninEntityId entity, AABB *bounds);
+bool roninIsEntityPickable(const RoninEngine *engine, RoninEntityId entity);
 bool roninSetEntityPickable(RoninEngine *engine, RoninEntityId entity, bool pickable);
 // NULL clears the override and restores the model materials or untextured mesh.
 bool roninSetEntityTexture(RoninEngine *engine, RoninEntityId entity,

@@ -506,6 +506,36 @@ bool roninDestroyEntity(RoninEngine *engine, RoninEntityId entity)
     return true;
 }
 
+bool roninIsEntityValid(const RoninEngine *engine, RoninEntityId entity)
+{
+    return entity_index(&engine->scene, entity) >= 0;
+}
+
+int roninGetEntityCount(const RoninEngine *engine)
+{
+    int count = 0;
+    for (int i = 0; i < engine->scene.count; i++)
+    {
+        if (engine->scene.entities[i].active)
+            count++;
+    }
+    return count;
+}
+
+RoninEntityId roninGetEntityIdAtIndex(const RoninEngine *engine, int index)
+{
+    if (index >= 0)
+    {
+        for (int i = 0; i < engine->scene.count; i++)
+        {
+            const Entity *entity = &engine->scene.entities[i];
+            if (entity->active && index-- == 0)
+                return entity->id;
+        }
+    }
+    return RONIN_INVALID_ENTITY_ID;
+}
+
 bool roninGetEntityPosition(const RoninEngine *engine, RoninEntityId entity, Vec3 *position)
 {
     int index = entity_index(&engine->scene, entity);
@@ -526,6 +556,31 @@ bool roninSetEntityPosition(RoninEngine *engine, RoninEntityId entity, Vec3 posi
     return true;
 }
 
+bool roninMoveEntity(RoninEngine *engine, RoninEntityId entity, Vec3 displacement)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !finite_vector(displacement))
+        return false;
+
+    Entity *target = &engine->scene.entities[index];
+    Vec3 result = vec3_add(target->position, displacement);
+    if (!finite_vector(result))
+        return false;
+
+    target->position = result;
+    return true;
+}
+
+bool roninGetEntityRotation(const RoninEngine *engine, RoninEntityId entity, Vec3 *value)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !value)
+        return false;
+
+    *value = engine->scene.entities[index].rotation;
+    return true;
+}
+
 bool roninSetEntityRotation(RoninEngine *engine, RoninEntityId entity, Vec3 radians)
 {
     int index = entity_index(&engine->scene, entity);
@@ -536,6 +591,31 @@ bool roninSetEntityRotation(RoninEngine *engine, RoninEntityId entity, Vec3 radi
     return true;
 }
 
+bool roninRotateEntity(RoninEngine *engine, RoninEntityId entity, Vec3 radians)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !finite_vector(radians))
+        return false;
+
+    Entity *target = &engine->scene.entities[index];
+    Vec3 result = vec3_add(target->rotation, radians);
+    if (!finite_vector(result))
+        return false;
+
+    target->rotation = result;
+    return true;
+}
+
+bool roninGetEntityRotationSpeed(const RoninEngine *engine, RoninEntityId entity, Vec3 *value)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !value)
+        return false;
+
+    *value = engine->scene.entities[index].rotation_speed;
+    return true;
+}
+
 bool roninSetEntityRotationSpeed(RoninEngine *engine, RoninEntityId entity, Vec3 radiansPerSecond)
 {
     int index = entity_index(&engine->scene, entity);
@@ -543,6 +623,16 @@ bool roninSetEntityRotationSpeed(RoninEngine *engine, RoninEntityId entity, Vec3
         return false;
 
     scene_set_rotation_speed(&engine->scene, index, radiansPerSecond);
+    return true;
+}
+
+bool roninGetEntityScale(const RoninEngine *engine, RoninEntityId entity, float *value)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !value)
+        return false;
+
+    *value = engine->scene.entities[index].scale;
     return true;
 }
 
@@ -564,6 +654,12 @@ bool roninGetEntityBounds(const RoninEngine *engine, RoninEntityId entity, AABB 
 
     *bounds = entity_get_world_aabb(&engine->scene.entities[index]);
     return true;
+}
+
+bool roninIsEntityPickable(const RoninEngine *engine, RoninEntityId entity)
+{
+    int index = entity_index(&engine->scene, entity);
+    return index >= 0 && engine->scene.entities[index].pickable;
 }
 
 bool roninSetEntityPickable(RoninEngine *engine, RoninEntityId entity, bool pickable)
