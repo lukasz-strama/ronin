@@ -9,35 +9,43 @@ CFLAGS += $(shell pkg-config --cflags sdl2)
 CFLAGS += -I src
 
 TARGET  = engine
+LIBRARY = libronin.a
 
 SRC     = src/ronin.c \
           src/core/log.c \
           src/core/camera.c \
           src/core/obj_loader.c \
           src/core/entity.c \
-          src/core/console.c \
-          src/core/level.c \
           src/core/collision_grid.c \
           src/core/chunk.c \
           src/core/threads.c \
           src/math/math.c \
           src/graphics/render.c \
-          src/graphics/mesh.c \
           src/graphics/clip.c \
-          src/graphics/texture.c \
-          src/graphics/hud.c
+          src/graphics/texture.c
+
+DEMO_SRC = src/core/console.c \
+           src/core/level.c \
+           src/graphics/mesh.c \
+           src/graphics/hud.c
 
 OBJDIR  = build
 OBJ     = $(patsubst src/%.c,$(OBJDIR)/%.o,$(SRC))
+DEMO_OBJ = $(OBJDIR)/examples/demo.o
+DEMO_SUPPORT_OBJ = $(patsubst src/%.c,$(OBJDIR)/%.o,$(DEMO_SRC))
 
 STB_IMAGE_URL = https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
 STB_IMAGE_DEST = src/graphics/stb_image.h
 
-DEMO_OBJ = $(OBJDIR)/examples/demo.o
+all: demo
 
-all: $(STB_IMAGE_DEST) $(TARGET)
+demo: $(TARGET)
 
-$(TARGET): $(DEMO_OBJ) $(OBJ)
+$(LIBRARY): $(OBJ) Makefile
+	rm -f $@
+	$(AR) rcs $@ $(OBJ)
+
+$(TARGET): $(DEMO_OBJ) $(DEMO_SUPPORT_OBJ) $(LIBRARY)
 	$(CC) $^ -o $(TARGET) $(LDFLAGS)
 
 $(STB_IMAGE_DEST):
@@ -61,22 +69,22 @@ $(DEMO_OBJ): examples/demo.c Makefile
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 clean:
-	rm -rf $(OBJDIR) $(TARGET)
+	rm -rf $(OBJDIR) $(TARGET) $(LIBRARY)
 
 run: $(TARGET)
 	./$(TARGET)
 
-$(OBJDIR)/test_floor_culling: tests/test_floor_culling.c $(OBJ)
+$(OBJDIR)/test_floor_culling: tests/test_floor_culling.c $(DEMO_SUPPORT_OBJ) $(LIBRARY)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(OBJDIR)/test_threaded_render: tests/test_threaded_render.c $(OBJ)
+$(OBJDIR)/test_threaded_render: tests/test_threaded_render.c $(DEMO_SUPPORT_OBJ) $(LIBRARY)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 test: $(OBJDIR)/test_floor_culling $(OBJDIR)/test_threaded_render
 	./$(OBJDIR)/test_floor_culling
 	./$(OBJDIR)/test_threaded_render
 
-$(OBJDIR)/bench_render: tests/bench_render.c $(OBJ)
+$(OBJDIR)/bench_render: tests/bench_render.c $(DEMO_SUPPORT_OBJ) $(LIBRARY)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 bench: $(OBJDIR)/bench_render
@@ -84,6 +92,6 @@ bench: $(OBJDIR)/bench_render
 	./$(OBJDIR)/bench_render fc4
 	./$(OBJDIR)/bench_render curvedm
 
--include $(OBJ:.o=.d) $(DEMO_OBJ:.o=.d)
+-include $(OBJ:.o=.d) $(DEMO_OBJ:.o=.d) $(DEMO_SUPPORT_OBJ:.o=.d)
 
-.PHONY: all clean run test bench
+.PHONY: all demo clean run test bench
