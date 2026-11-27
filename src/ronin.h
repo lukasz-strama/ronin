@@ -224,6 +224,21 @@ Ray roninGetCameraCenterRay(RoninEngine *engine);
 Ray roninGetScreenRay(RoninEngine *engine, int x, int y);
 RoninEntityId roninCastRay(const RoninEngine *engine, Ray ray, float *distance);
 
+// Light your scene
+
+typedef enum
+{
+    RONIN_SHADING_UNLIT,
+    RONIN_SHADING_FLAT,
+    RONIN_SHADING_GOURAUD,
+    RONIN_SHADING_PHONG
+} RoninShadingMode;
+
+// Flat is the default. Shading applies equally to textured and untextured surfaces.
+// Fog is independent of shading. An invalid mode leaves the current setting intact.
+bool roninSetShadingMode(RoninEngine *engine, RoninShadingMode mode);
+RoninShadingMode roninGetShadingMode(const RoninEngine *engine);
+
 // Configure your renderer
 // The framebuffer is scaled to the window. The render resolution must be at least
 // 80 by 60 pixels and within the SDL renderer's limits. Change it between rendered frames.

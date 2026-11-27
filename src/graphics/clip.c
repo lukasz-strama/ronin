@@ -6,9 +6,9 @@ static Vec3 lerp_vec3(Vec3 a, Vec3 b, float t)
 }
 
 // Interpolate between two clip vertices
-static ClipVertex lerp_vertex(ClipVertex *a, ClipVertex *b, float t)
+static ClipVertex lerp_vertex(const ClipPolygon *poly, const ClipVertex *a, const ClipVertex *b, float t)
 {
-    ClipVertex out;
+    ClipVertex out = {0};
 
     out.position.x = a->position.x + t * (b->position.x - a->position.x);
     out.position.y = a->position.y + t * (b->position.y - a->position.y);
@@ -34,10 +34,16 @@ static ClipVertex lerp_vertex(ClipVertex *a, ClipVertex *b, float t)
 
     out.color = 0xFF000000 | (r << 16) | (g << 8) | b_out;
 
-    out.world = lerp_vec3(a->world, b->world, t);
-    out.normal = lerp_vec3(a->normal, b->normal, t);
-    out.diffuse = lerp_vec3(a->diffuse, b->diffuse, t);
-    out.specular = lerp_vec3(a->specular, b->specular, t);
+    if (poly->interpolate_normals)
+    {
+        out.world = lerp_vec3(a->world, b->world, t);
+        out.normal = lerp_vec3(a->normal, b->normal, t);
+    }
+    if (poly->interpolate_lighting)
+    {
+        out.diffuse = lerp_vec3(a->diffuse, b->diffuse, t);
+        out.specular = lerp_vec3(a->specular, b->specular, t);
+    }
 
     return out;
 }
@@ -99,7 +105,7 @@ static void clip_against_plane(ClipPolygon *poly, FrustumPlane plane)
         if ((prev_dist >= 0) != (curr_dist >= 0))
         {
             float t = prev_dist / (prev_dist - curr_dist);
-            out[out_count++] = lerp_vertex(prev, curr, t);
+            out[out_count++] = lerp_vertex(poly, prev, curr, t);
         }
 
         // Current vertex is inside

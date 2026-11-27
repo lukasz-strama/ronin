@@ -57,6 +57,7 @@ struct RoninEngine
     CollisionGrid collision_grid;
     ChunkGrid chunk_grid;
     Vec3 light_direction;
+    RoninShadingMode shading_mode;
     RenderStats statistics;
     Font default_font;
     uint64_t previous_frame_counter;
@@ -231,6 +232,7 @@ RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration)
     camera_init(&engine->camera, (Vec3){0}, 0, 0);
 
     engine->light_direction = vec3_normalize((Vec3){0.5f, 1.0f, -0.5f});
+    engine->shading_mode = RONIN_SHADING_FLAT;
     engine->frustum_culling = true;
     engine->backface_culling = true;
     engine->counter_frequency = SDL_GetPerformanceFrequency();
@@ -1529,6 +1531,19 @@ bool roninIsWireframeEnabled(const RoninEngine *engine)
     return engine->wireframe;
 }
 
+bool roninSetShadingMode(RoninEngine *engine, RoninShadingMode mode)
+{
+    if (mode < RONIN_SHADING_UNLIT || mode > RONIN_SHADING_PHONG)
+        return false;
+    engine->shading_mode = mode;
+    return true;
+}
+
+RoninShadingMode roninGetShadingMode(const RoninEngine *engine)
+{
+    return engine->shading_mode;
+}
+
 bool roninSetLightDirection(RoninEngine *engine, Vec3 direction)
 {
     float length = vec3_length(direction);
@@ -1627,6 +1642,22 @@ void roninRenderScene(RoninEngine *engine)
     bool backface_culling = engine->backface_culling;
     bool threaded = render_get_threaded() && threadpool_is_active();
     RenderStats stats = {0};
+
+    switch (engine->shading_mode)
+    {
+    case RONIN_SHADING_UNLIT:
+        render_set_shading(RENDER_SHADING_UNLIT, light_direction);
+        break;
+    case RONIN_SHADING_FLAT:
+        render_set_shading(RENDER_SHADING_FLAT, light_direction);
+        break;
+    case RONIN_SHADING_GOURAUD:
+        render_set_shading(RENDER_SHADING_GOURAUD, light_direction);
+        break;
+    case RONIN_SHADING_PHONG:
+        render_set_shading(RENDER_SHADING_PHONG, light_direction);
+        break;
+    }
 
     render_clear_gradient();
     render_clear_zbuffer();

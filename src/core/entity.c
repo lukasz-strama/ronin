@@ -281,7 +281,10 @@ static void render_obj_flat(const Entity *ent, Mat4 model, Mat4 vp,
     Mat4 mvp = mat4_mul(vp, model);
     // The inverse transpose of rotation times positive uniform scale points
     // along the rotated normal. The scale cancels when the normal is normalized.
-    Mat4 rotation = mat4_mul(mat4_rotate_y(ent->rotation.y),
+    bool vertex_normals = render_uses_vertex_normals();
+    Mat4 rotation;
+    if (vertex_normals)
+        rotation = mat4_mul(mat4_rotate_y(ent->rotation.y),
                             mat4_mul(mat4_rotate_x(ent->rotation.x), mat4_rotate_z(ent->rotation.z)));
     uint32_t gen = ++s_transform_gen;
     TransformCache *cache = m->cache;
@@ -335,11 +338,15 @@ static void render_obj_flat(const Entity *ent, Mat4 model, Mat4 vp,
         for (int k = 0; k < 3; k++)
         {
             const OBJVertex *vertex = &m->vertices[idx[k]];
-            Vec3 n = vec3_from_vec4(mat4_mul_vec4(rotation, vec4_from_vec3(vertex->normal, 0.0f)));
             poly.vertices[k] = (ClipVertex){
                 .position = cv[k], .u = vertex->u * uv_scale, .v = vertex->v * uv_scale,
-                .world = wv[k], .normal = vec3_dot(n, n) > 0 ? n : normal,
+                .world = wv[k],
             };
+            if (vertex_normals)
+            {
+                Vec3 n = vec3_from_vec4(mat4_mul_vec4(rotation, vec4_from_vec3(vertex->normal, 0.0f)));
+                poly.vertices[k].normal = vec3_dot(n, n) > 0 ? n : normal;
+            }
         }
         int drawn = render_submit_polygon(&poly, face.color, tex, intensity, clip_trivial);
         if (tri_drawn)
@@ -513,8 +520,7 @@ void scene_render_wireframe(Scene *scene, Mat4 vp, Vec3 camera_pos,
                 }
             }
 
-            ClipPolygon poly;
-            poly.count = 3;
+            ClipPolygon poly = {.count = 3};
             poly.vertices[0] = (ClipVertex){.position = cv[0], .color = color};
             poly.vertices[1] = (ClipVertex){.position = cv[1], .color = color};
             poly.vertices[2] = (ClipVertex){.position = cv[2], .color = color};

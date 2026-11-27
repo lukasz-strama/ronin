@@ -43,6 +43,17 @@ void render_fill_triangle_textured(
     int x2, int y2, float z2, float u2, float v2, float w2,
     const Texture *tex, float light_intensity);
 
+typedef enum
+{
+    RENDER_SHADING_UNLIT,
+    RENDER_SHADING_FLAT,
+    RENDER_SHADING_GOURAUD,
+    RENDER_SHADING_PHONG
+} RenderShadingMode;
+
+void render_set_shading(RenderShadingMode mode, Vec3 light_direction);
+bool render_uses_vertex_normals(void);
+
 // Clips and submits the triangles for a polygon initialized with three vertices.
 int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *texture,
                           float intensity, int *clip_trivial);

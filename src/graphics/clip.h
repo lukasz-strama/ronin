@@ -19,6 +19,8 @@ typedef struct
 {
     ClipVertex vertices[MAX_CLIP_VERTICES];
     int count;
+    bool interpolate_normals;
+    bool interpolate_lighting;
 } ClipPolygon;
 
 typedef enum

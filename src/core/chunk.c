@@ -410,8 +410,7 @@ static void render_chunk_wireframe(const WorldChunk *ch, Mat4 vp,
         }
 
         uint32_t color = face.color;
-        ClipPolygon poly;
-        poly.count = 3;
+        ClipPolygon poly = {.count = 3};
         poly.vertices[0] = (ClipVertex){.position = cv[0], .color = color};
         poly.vertices[1] = (ClipVertex){.position = cv[1], .color = color};
         poly.vertices[2] = (ClipVertex){.position = cv[2], .color = color};

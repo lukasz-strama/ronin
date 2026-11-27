@@ -61,6 +61,20 @@ static uint32_t g_fog_color = 0xFF818181; // Grey
 static uint32_t g_skybox_top = 0xFF0000AA;    // Deep blue
 static uint32_t g_skybox_bottom = 0xFF808080; // Grey
 
+static RenderShadingMode g_shading = RENDER_SHADING_FLAT;
+static Vec3 g_light_direction;
+
+void render_set_shading(RenderShadingMode mode, Vec3 light_direction)
+{
+    g_shading = mode;
+    g_light_direction = light_direction;
+}
+
+bool render_uses_vertex_normals(void)
+{
+    return g_shading == RENDER_SHADING_GOURAUD || g_shading == RENDER_SHADING_PHONG;
+}
+
 typedef struct
 {
     int x0, y0, x1, y1, x2, y2;
@@ -71,6 +85,9 @@ typedef struct
     float light;
     uint32_t color;
     bool textured;
+    RenderShadingMode shading;
+    // Diffuse/specular for Gouraud, world position/normal for Phong, divided by clip W.
+    Vec3 primary[3], secondary[3];
 } RenderCmd;
 
 static RenderCmd *g_cmd_buffer = NULL;
@@ -517,6 +534,49 @@ static uint32_t shade_texel(const RenderCmd *cmd, float u, float v, float w)
     return apply_fog(0xFF000000 | (r << 16) | (g << 8) | b, w);
 }
 
+static Vec3 directional_diffuse(Vec3 normal)
+{
+    float value = 0.15f + 0.85f * fmaxf(0.0f, vec3_dot(normal, g_light_direction));
+    return (Vec3){value, value, value};
+}
+
+static Vec3 interpolate_attribute(const Vec3 attribute[3], Vec3 barycentric, float w)
+{
+    Vec3 value = vec3_add(vec3_add(vec3_mul(attribute[0], barycentric.x),
+                                  vec3_mul(attribute[1], barycentric.y)),
+                         vec3_mul(attribute[2], barycentric.z));
+    return vec3_mul(value, w);
+}
+
+static uint32_t apply_lighting(uint32_t base, Vec3 diffuse, Vec3 specular)
+{
+    uint32_t r = (uint32_t)fminf(255.0f, ((base >> 16) & 255) * diffuse.x + 255.0f * specular.x);
+    uint32_t g = (uint32_t)fminf(255.0f, ((base >> 8) & 255) * diffuse.y + 255.0f * specular.y);
+    uint32_t b = (uint32_t)fminf(255.0f, (base & 255) * diffuse.z + 255.0f * specular.z);
+    return 0xFF000000 | (r << 16) | (g << 8) | b;
+}
+
+static uint32_t shade_fragment(const RenderCmd *cmd, float u, float v, float w, Vec3 barycentric)
+{
+    if (!cmd->shading)
+        return shade_texel(cmd, u, v, w);
+
+    uint32_t base = cmd->tex ? texture_sample(cmd->tex, u, v) : cmd->color;
+    Vec3 diffuse;
+    Vec3 specular = {0};
+    if (cmd->shading == RENDER_SHADING_GOURAUD)
+    {
+        diffuse = interpolate_attribute(cmd->primary, barycentric, w);
+        specular = interpolate_attribute(cmd->secondary, barycentric, w);
+    }
+    else
+    {
+        Vec3 normal = interpolate_attribute(cmd->secondary, barycentric, w);
+        diffuse = directional_diffuse(vec3_normalize(normal));
+    }
+    return apply_fog(apply_lighting(base, diffuse, specular), w);
+}
+
 static void draw_textured(const RenderCmd *cmd,
                           int tx, int ty, int tw, int th)
 {
@@ -578,7 +638,7 @@ static void draw_textured(const RenderCmd *cmd,
     {
         int x = min_x;
 #ifdef USE_SIMD
-        if (g_simd_enabled)
+        if (g_simd_enabled && !cmd->shading)
         {
             // Full vectors stay inside the clipped span. The scalar loop handles its tail.
             for (; x <= max_x - 3; x += 4)
@@ -681,7 +741,7 @@ static void draw_textured(const RenderCmd *cmd,
 
                 float w = 1.0f / interp_inv_w;
                 g_zbuffer[idx] = z;
-                g_framebuffer[idx] = shade_texel(cmd, u, v, w);
+                g_framebuffer[idx] = shade_fragment(cmd, u, v, w, (Vec3){bary0, bary1, bary2});
             }
         }
     }
@@ -711,11 +771,27 @@ int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *text
     if (result == CLIP_REJECT)
         return 0;
 
-    if (!texture)
+    bool vertex_normals = render_uses_vertex_normals();
+    if (g_shading == RENDER_SHADING_GOURAUD)
     {
-        color = render_shade_color(color, intensity);
+        poly->interpolate_lighting = true;
         for (int i = 0; i < 3; i++)
-            poly->vertices[i].color = color;
+            poly->vertices[i].diffuse = directional_diffuse(poly->vertices[i].normal);
+    }
+    else if (g_shading == RENDER_SHADING_PHONG)
+    {
+        poly->interpolate_normals = true;
+    }
+    else
+    {
+        if (g_shading == RENDER_SHADING_UNLIT)
+            intensity = 1.0f;
+        if (!texture)
+        {
+            color = render_shade_color(color, intensity);
+            for (int i = 0; i < 3; i++)
+                poly->vertices[i].color = color;
+        }
     }
 
     if (result == CLIP_NEEDED && clip_polygon_against_frustum(poly) < 3)
@@ -731,7 +807,39 @@ int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *text
         const ClipVertex *c = &poly->vertices[i + 1];
         ProjectedVertex pb = render_project_vertex(b->position);
         ProjectedVertex pc = render_project_vertex(c->position);
-        if (texture)
+        if (vertex_normals)
+        {
+            RenderCmd cmd = {
+                .x0 = (int)pa.screen.x, .y0 = (int)pa.screen.y,
+                .x1 = (int)pb.screen.x, .y1 = (int)pb.screen.y,
+                .x2 = (int)pc.screen.x, .y2 = (int)pc.screen.y,
+                .z0 = pa.z, .z1 = pb.z, .z2 = pc.z,
+                .w0 = a->position.w, .w1 = b->position.w, .w2 = c->position.w,
+                .u0 = a->u, .v0 = a->v, .u1 = b->u, .v1 = b->v, .u2 = c->u, .v2 = c->v,
+                .tex = texture, .color = color, .shading = g_shading,
+            };
+            const ClipVertex *vertices[3] = {a, b, c};
+            for (int k = 0; k < 3; k++)
+            {
+                const ClipVertex *v = vertices[k];
+                float inv_w = 1.0f / v->position.w;
+                if (g_shading == RENDER_SHADING_GOURAUD)
+                {
+                    cmd.primary[k] = vec3_mul(v->diffuse, inv_w);
+                    cmd.secondary[k] = vec3_mul(v->specular, inv_w);
+                }
+                else
+                {
+                    cmd.primary[k] = vec3_mul(v->world, inv_w);
+                    cmd.secondary[k] = vec3_mul(v->normal, inv_w);
+                }
+            }
+            if (g_threaded && threadpool_is_active())
+                submit_command(&cmd);
+            else
+                draw_textured(&cmd, 0, 0, RENDER_WIDTH, RENDER_HEIGHT);
+        }
+        else if (texture)
         {
             render_fill_triangle_textured(
                 (int)pa.screen.x, (int)pa.screen.y, pa.z, a->u, a->v, a->position.w,
@@ -938,7 +1046,7 @@ static void tile_fill_z(const RenderCmd *cmd,
 
 static void draw_command(const RenderCmd *cmd, int x, int y, int w, int h)
 {
-    if (cmd->textured)
+    if (cmd->textured || cmd->shading)
         draw_textured(cmd, x, y, w, h);
     else
         tile_fill_z(cmd, x, y, w, h);
