@@ -20,6 +20,7 @@
 #define CON_TEXT_CLR 0xFF00FF00
 #define CON_PROMPT 0xFFFFFF00
 #define CON_LOG_CLR 0xFFAAAAAA
+#define DEGREES_PER_RADIAN (180.0f / 3.14159265f)
 
 void console_init(Console *con)
 {
@@ -404,6 +405,33 @@ static void log_rgb(Console *con, uint32_t color)
                 (unsigned)((color >> 8) & 255), (unsigned)(color & 255));
 }
 
+static void command_camera(Console *con, const RoninEngine *engine, int count, char *const *args)
+{
+    if (count != 1 || strcmp(args[0], "info") != 0)
+    {
+        console_log(con, " camera info - show camera pose and collision state");
+        return;
+    }
+
+    Vec3 position = roninGetCameraPosition(engine);
+    Vec3 forward = roninGetCameraForwardDirection(engine);
+    Vec3 right = roninGetCameraRightDirection(engine);
+    Vec3 up = roninGetCameraUpDirection(engine);
+    float yaw, pitch;
+    roninGetCameraOrientation(engine, &yaw, &pitch);
+
+    console_log(con, "Camera:");
+    console_log(con, "  Position: (%.6g, %.6g, %.6g)", position.x, position.y, position.z);
+    console_log(con, "  Yaw: %.2f deg", (double)yaw * DEGREES_PER_RADIAN);
+    console_log(con, "  Pitch: %.2f deg", pitch * DEGREES_PER_RADIAN);
+    console_log(con, "  Forward: (%.2f, %.2f, %.2f)", forward.x, forward.y, forward.z);
+    console_log(con, "  Right: (%.2f, %.2f, %.2f)", right.x, right.y, right.z);
+    console_log(con, "  Up: (%.2f, %.2f, %.2f)", up.x, up.y, up.z);
+    console_log(con, "  FOV: %.2f deg", roninGetCameraFieldOfView(engine) * DEGREES_PER_RADIAN);
+    console_log(con, "  Collision: %s", roninIsCameraCollisionEnabled(engine) ? "ON" : "OFF");
+    console_log(con, "  Grounded: %s", roninIsCameraGrounded(engine) ? "YES" : "NO");
+}
+
 static const char *const shading_names[] = {"unlit", "flat", "gouraud", "phong"};
 
 static void command_shading(Console *con, RoninEngine *engine, int count, char *const *args)
@@ -757,6 +785,7 @@ void console_execute(Console *con, CommandContext *ctx)
         console_log(con, " deselect           - clear sel");
         console_log(con, " fly                - toggle fly");
         console_log(con, " fly_speed <N>      - fly speed");
+        console_log(con, " camera info        - camera pose and collision state");
         console_log(con, " set speed <N>      - game speed");
         console_log(con, " fog <0|1>          - toggle fog");
         console_log(con, " fog_dist <st> <en> - fog distance");
@@ -782,6 +811,8 @@ void console_execute(Console *con, CommandContext *ctx)
         console_log(con, " resume             - back to game");
         console_log(con, " quit               - exit");
     }
+    else if (strcmp(tokens[0], "camera") == 0)
+        command_camera(con, ctx->engine, ntokens - 1, tokens + 1);
     else if (strcmp(tokens[0], "shading") == 0)
         command_shading(con, ctx->engine, ntokens - 1, tokens + 1);
     else if (strcmp(tokens[0], "ambient") == 0)
