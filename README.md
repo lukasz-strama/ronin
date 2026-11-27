@@ -1,59 +1,104 @@
-# Ronin - 3D Software Rendering Engine
+# Ronin
 
-This software implements a complete 3D graphics pipeline from scratch, utilizing the C23 standard. No external graphics APIs (such as OpenGL or Vulkan) are employed; all rasterization, geometric transformations, and clipping operations are computed on the CPU. The SDL2 library is utilized exclusively for window instantiation, input polling, and the final presentation of the framebuffer.
+A small 3D game engine written in C23 that renders everything on the CPU.
 
-| Spawning Spinning Teapot | Multithreading |
-|:------------------------:|:-------------------------:|
-| ![Teapot Demo (GIF)](docs/demo_teapot.gif) | ![Multithreading Demo (GIF)](docs/demo_multithred.gif) |
+No OpenGL, no Vulkan, no editor. Just C, a framebuffer and a simple API. SDL2 takes care of window creation, input and displaying the framebuffer.
 
-*Note: Those demos are propably outdated right now. The engine is in active development and the codebase is subject to frequent changes. I can't be bothered to update them for now.*
+| Spinning teapot | Multithreaded rendering |
+|---|---|
+| ![](docs/demo_teapot.gif) | ![](docs/demo_multithred.gif) |
 
-## Features
+## What's in it?
 
-### Core Architecture
-*   **Minimal Dependency Implementation**: Constructed purely in C23, utilizing `stb_image` solely for image loading.
-*   **Memory Management**: Arena-based allocation strategies are favored over per-frame dynamic allocations.
-*   **Console & Logging**: An integrated Quake-style console allows for runtime variable manipulation and execution of commands. A robust logging system provides colored output and file tracing.
+- Software rasterization with perspective-correct texture mapping.
+- Multithreaded, tile-based rendering and SIMD.
+- OBJ/MTL loading with automatic texture loading.
+- Scene management, procedural geometry and entity transformations.
+- Camera movement, collisions, gravity and ray casting.
+- Frustum culling, backface culling, chunking and early Z-rejection.
+- Basic lighting, fog, 2D drawing and text rendering.
+- A descriptive C API with no unnecessary abstractions.
 
-### Graphics Pipeline
-*   **Software Rasterization**: Triangle setup and scanline traversal are performed manually.
-*   **Texture Mapping**: Perspective-correct interpolation is applied to UV coordinates.
-*   **Clipping**: Geometry is clipped against the view frustum using the Sutherland-Hodgman algorithm.
-*   **Lighting**: Dynamic point lights and ambient illumination are calculated per-vertex (Gouraud shading).
-*   **Resolution Scaling**: Configurable internal rendering resolution independent of window size.
+## Getting started
 
-### Physics & Simulation
-*   **Camera System**: A six-degree-of-freedom FPS camera is implemented with Euler angle constraints.
-*   **Collision Detection**: Axis-Aligned Bounding Boxes (AABB) are generated for all meshes.
-*   **Collision Resolution**: Wall sliding is implemented to prevent movement blockage.
-*   **Ray Casting**: Screen-to-world ray projection is supported for entity selection and interaction.
+Here's a spinning cube:
 
-### Asset Management
-*   **Model Loading**: a custom parser for Wavefront `.obj` files is included.
-*   **Level System**: Static geometry and dynamic entities are loaded from custom `.lvl` files.
+```c
+#include "ronin.h"
 
-### Optimizations
-*   **Visibility Determination**: Z-Buffering (with Early Z-Rejection), Frustum Culling, and Backface Culling are implemented for scene optimization.
-*   **Spatial Partitioning**: A Grid/Bucket system is utilized to reduce the computational complexity of tracking physics interactions.
-*   **Chunking**: Large meshes are subdivided into chunks to maximize culling efficiency.
-*   **Chunk Sorting**: Maximize Early-Z Rejection by sorting chunks front-to-back.
-*   **SIMD Support**: Optional AVX/SSE vectorization for 4-wide parallel pixel processing (experimental, not fully implemented).
-*   **Multithreading**: Tile-based parallel rendering system utilizing a thread pool for multi-core scalability.
+int main(void)
+{
+    RoninEngine *engine = roninCreateEngine(NULL);
+    if (!engine)
+        return 1;
 
-## Usage
-The compilation is handled via the provided `Makefile`.
+    RoninModel *cube = roninCreateCubeModel(engine, 1.0f);
+    RoninEntityId entity = roninCreateEntityFromModel(
+        engine, cube, (Vec3){0, 0, 5}, 1.0f);
 
-To build the executable:
-```sh
-make
+    if (entity == RONIN_INVALID_ENTITY_ID)
+    {
+        roninDestroyEngine(engine);
+        return 1;
+    }
+
+    roninSetEntityRotationSpeed(engine, entity, (Vec3){0, 1, 0});
+
+    while (roninIsWindowOpen(engine))
+    {
+        roninBeginFrame(engine);
+        roninPollInputEvents(engine);
+        roninUpdateScene(engine, roninGetFrameDeltaTime(engine));
+
+        if (!roninIsWindowOpen(engine) || !roninRenderFrame(engine))
+            break;
+    }
+
+    roninDestroyEngine(engine);
+    return 0;
+}
 ```
 
-The default build enables compiler and link-time optimization. Run `make bench`
-for repeatable CPU rendering measurements and `make test` for rendering checks.
+Want to load an entire map instead?
 
-## Configuration
-Runtime configuration parameters can be modified via the internal console, accessed by pressing the tilde (`~`) key.
+```c
+roninLoadWorldGeometryFromFile(engine, "assets/map.obj");
+```
+
+Ronin loads the geometry, materials and textures, and builds the spatial structures used for rendering and world collisions. No custom asset conversion required.
+
+The API is meant to be explored by reading [ronin.h](src/ronin.h) from top to bottom. Start there.
+
+## Building
+
+You'll need a compiler with C23 support, SDL2, Make and pkg-config. The only other external library is `stb_image`, downloaded automatically during the build.
+
+```sh
+make                 # Build the demo
+make run             # Run the demo
+make run-minimal     # Run the minimal example
+make libronin.a      # Build the static library
+```
+
+To build your own application:
+
+```sh
+gcc -std=c23 -Isrc game.c libronin.a \
+    $(pkg-config --cflags --libs sdl2) -lm -pthread -o game
+```
+
+## Examples
+
+- [minimal.c](examples/minimal.c) — a good place to start.
+- [demo.c](examples/demo.c) — a more complete example with FPS controls, map loading, collisions, projectiles, menus and a developer console.
+
+Press `~` in the demo to open the console. Type `help` to see what's available.
+
+## Status
+
+Still a work in progress. There's plenty of room for improvement, both in terms of features and performance.
 
 ## Credits
-*   **Maps**: [Sauerbraten Game Maps](https://github.com/Calinou/game-maps-obj).
-*   **Utah Teapot**: [Original Dataset](https://graphics.cs.utah.edu/teapot/).
+
+- Maps: [Sauerbraten Game Maps](https://github.com/Calinou/game-maps-obj).
+- Utah Teapot: [Original Dataset](https://graphics.cs.utah.edu/teapot/).
