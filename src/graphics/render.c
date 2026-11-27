@@ -69,14 +69,16 @@ typedef struct
     float inner_cosine, outer_cosine;
 } PreparedLight;
 
-static RenderShadingMode g_shading = RENDER_SHADING_FLAT;
-static struct
+typedef struct
 {
     PreparedLight lights[RENDER_MAX_LIGHTS];
     size_t count;
     Vec3 ambient, camera;
     bool legacy;
-} g_lighting = {.legacy = true};
+} FrameLighting;
+
+static RenderShadingMode g_shading = RENDER_SHADING_FLAT;
+static FrameLighting g_lighting = {.legacy = true};
 
 static Vec3 light_color(uint32_t color, float intensity)
 {
@@ -141,6 +143,7 @@ typedef struct
     RenderShadingMode shading;
     // Diffuse/specular for Gouraud, world position/normal for Phong, divided by clip W.
     Vec3 primary[3], secondary[3];
+    Vec3 face_normal;
     RenderMaterial material;
 } RenderCmd;
 
@@ -615,11 +618,16 @@ static Vec3 interpolate_attribute(const Vec3 attribute[3], Vec3 barycentric, flo
     return vec3_mul(value, w);
 }
 
+static uint32_t lit_channel(uint32_t base, float diffuse, float specular)
+{
+    return (uint32_t)fminf(255.0f, fmaxf(0.0f, base * diffuse + 255.0f * specular));
+}
+
 static uint32_t apply_lighting(uint32_t base, Vec3 diffuse, Vec3 specular)
 {
-    uint32_t r = (uint32_t)fminf(255.0f, ((base >> 16) & 255) * diffuse.x + 255.0f * specular.x);
-    uint32_t g = (uint32_t)fminf(255.0f, ((base >> 8) & 255) * diffuse.y + 255.0f * specular.y);
-    uint32_t b = (uint32_t)fminf(255.0f, (base & 255) * diffuse.z + 255.0f * specular.z);
+    uint32_t r = lit_channel((base >> 16) & 255, diffuse.x, specular.x);
+    uint32_t g = lit_channel((base >> 8) & 255, diffuse.y, specular.y);
+    uint32_t b = lit_channel(base & 255, diffuse.z, specular.z);
     return 0xFF000000 | (r << 16) | (g << 8) | b;
 }
 
@@ -644,8 +652,10 @@ static uint32_t shade_fragment(const RenderCmd *cmd, float u, float v, float w, 
     else
     {
         Vec3 position = interpolate_attribute(cmd->primary, barycentric, w);
-        Vec3 normal = interpolate_attribute(cmd->secondary, barycentric, w);
-        evaluate_lighting(position, vec3_normalize(normal), cmd->material, &diffuse, &specular);
+        Vec3 normal = vec3_normalize(interpolate_attribute(cmd->secondary, barycentric, w));
+        if (!(vec3_dot(normal, normal) > 0.0f))
+            normal = cmd->face_normal;
+        evaluate_lighting(position, normal, cmd->material, &diffuse, &specular);
     }
     return apply_fog(apply_lighting(base, diffuse, specular), w);
 }
@@ -936,7 +946,8 @@ int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *text
                 .z0 = pa.z, .z1 = pb.z, .z2 = pc.z,
                 .w0 = a->position.w, .w1 = b->position.w, .w2 = c->position.w,
                 .u0 = a->u, .v0 = a->v, .u1 = b->u, .v1 = b->v, .u2 = c->u, .v2 = c->v,
-                .tex = texture, .color = color, .shading = g_shading, .material = material,
+                .tex = texture, .color = color, .shading = g_shading,
+                .face_normal = face_normal, .material = material,
             };
             const ClipVertex *vertices[3] = {a, b, c};
             for (int k = 0; vertex_normals && k < 3; k++)
@@ -1150,6 +1161,8 @@ void render_shutdown(void)
     g_cmd_buffer = NULL;
     g_cmd_capacity = 0;
     g_cmd_count = 0;
+    g_shading = RENDER_SHADING_FLAT;
+    g_lighting = (FrameLighting){.legacy = true};
 }
 
 static bool command_tile_bounds(const RenderCmd *cmd, int *x0, int *y0, int *x1, int *y1) {

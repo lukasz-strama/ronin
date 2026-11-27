@@ -302,6 +302,7 @@ static void render_chunk_flat(const WorldChunk *ch, Mat4 vp,
 {
     // Identity model matrix (map is at origin, scale 1)
     uint32_t gen = ++s_chunk_gen;
+    bool vertex_normals = render_uses_vertex_normals();
     TransformCache *cache = ch->cache;
 
     for (int i = 0; i < ch->face_count; i++)
@@ -349,8 +350,9 @@ static void render_chunk_flat(const WorldChunk *ch, Mat4 vp,
             const OBJVertex *vertex = &ch->vertices[idx[k]];
             poly.vertices[k] = (ClipVertex){
                 .position = cv[k], .u = vertex->u, .v = vertex->v, .world = wv[k],
-                .normal = vec3_dot(vertex->normal, vertex->normal) > 0 ? vertex->normal : normal,
             };
+            if (vertex_normals)
+                poly.vertices[k].normal = vec3_dot(vertex->normal, vertex->normal) > 0 ? vertex->normal : normal;
         }
         int drawn = render_submit_polygon(&poly, face.color, tex,
                                           normal, light_dir, 0.15f, face.material, clip_trivial);

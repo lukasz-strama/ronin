@@ -242,6 +242,7 @@ RoninShadingMode roninGetShadingMode(const RoninEngine *engine);
 
 // Light colors are 0xAARRGGBB with alpha ignored. RGB and material/texture channels
 // are used directly as approximate linear values, with no gamma conversion.
+// Scene shading retains the opaque ARGB framebuffer convention.
 // Intensities are finite multipliers in [0, 1000]. Zero contributes no illumination.
 // Ambient light defaults to white at 0.15 and affects every lit surface uniformly.
 void roninSetAmbientLightColor(RoninEngine *engine, uint32_t color);

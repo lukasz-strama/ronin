@@ -16,7 +16,9 @@ No OpenGL, no Vulkan, no editor. Just C, a framebuffer and a simple API. SDL2 ta
 - Scene management, procedural geometry and entity transformations.
 - Camera movement, collisions, gravity and ray casting.
 - Frustum culling, backface culling, chunking and early Z-rejection.
-- Basic lighting, fog, 2D drawing and text rendering.
+- Unlit, Flat, Gouraud and Phong shading for textured and untextured geometry.
+- Colored ambient, directional, point and spot lighting with Blinn-Phong highlights.
+- Fog, 2D drawing and text rendering.
 - A descriptive C API with no unnecessary abstractions.
 
 ## Getting started

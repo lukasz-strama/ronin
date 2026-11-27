@@ -74,25 +74,25 @@ static void *obj_grow(void *ptr, int *cap, size_t elem_size)
     return new_ptr;
 }
 
-static int obj_parse_index(const char **token)
+static int obj_parse_index(const char **token, int count)
 {
     char *end;
     errno = 0;
     long index = strtol(*token, &end, 10);
-    if (end == *token || errno == ERANGE || index <= 0 || index > INT_MAX ||
-        (*end != '\0' && *end != '/' && *end != '\r'))
+    if (end == *token || errno == ERANGE || index == 0 || index > INT_MAX ||
+        index < -(long)count || (*end != '\0' && *end != '/' && *end != '\r'))
         return -1;
 
     *token = end;
-    return (int)index - 1;
+    return index < 0 ? count + (int)index : (int)index - 1;
 }
 
-// Parse a face index group: "v", "v/vt", "v/vt/vn", or "v//vn"
-// All indices are converted from 1-based to 0-based.
+// Convert absolute and relative OBJ face indices to zero-based indices.
 // Missing components are set to -1.
-static void obj_parse_face_index(const char *token, int *vi, int *ti, int *ni)
+static void obj_parse_face_index(const char *token, int positions, int texcoords, int normals,
+                                 int *vi, int *ti, int *ni)
 {
-    *vi = obj_parse_index(&token);
+    *vi = obj_parse_index(&token, positions);
     *ti = -1;
     *ni = -1;
 
@@ -101,11 +101,11 @@ static void obj_parse_face_index(const char *token, int *vi, int *ti, int *ni)
 
     token++;
     const char *normal = strchr(token, '/');
-    *ti = obj_parse_index(&token);
+    *ti = obj_parse_index(&token, texcoords);
     if (normal)
     {
         normal++;
-        *ni = obj_parse_index(&normal);
+        *ni = obj_parse_index(&normal, normals);
     }
 }
 
@@ -471,7 +471,7 @@ int obj_load(OBJMesh *mesh, const char *path)
         while (*line == ' ' || *line == '\t')
             line++;
 
-        if (strncmp(line, "v ", 2) == 0)
+        if (line[0] == 'v' && (line[1] == ' ' || line[1] == '\t'))
         {
             // Vertex position
             Vec3 p = {0};
@@ -490,7 +490,7 @@ int obj_load(OBJMesh *mesh, const char *path)
             }
             positions[v_count++] = p;
         }
-        else if (strncmp(line, "vt ", 3) == 0)
+        else if (strncmp(line, "vt ", 3) == 0 || strncmp(line, "vt\t", 3) == 0)
         {
             // Texture coordinate
             float u = 0, v = 0;
@@ -506,7 +506,7 @@ int obj_load(OBJMesh *mesh, const char *path)
             texcoords[(size_t)vt_count * 2 + 1] = v;
             vt_count++;
         }
-        else if (strncmp(line, "vn ", 3) == 0)
+        else if (strncmp(line, "vn ", 3) == 0 || strncmp(line, "vn\t", 3) == 0)
         {
             // Vertex normal
             Vec3 n = {0};
@@ -547,7 +547,7 @@ int obj_load(OBJMesh *mesh, const char *path)
                 }
             }
         }
-        else if (line[0] == 'f' && line[1] == ' ')
+        else if (line[0] == 'f' && (line[1] == ' ' || line[1] == '\t'))
         {
             // Face: triangulate fan-style for polygons with >3 verts
             char *tokens[64];
@@ -586,14 +586,14 @@ int obj_load(OBJMesh *mesh, const char *path)
 
             // Parse first vertex (pivot for fan triangulation)
             int vi0, ti0, ni0;
-            obj_parse_face_index(tokens[0], &vi0, &ti0, &ni0);
+            obj_parse_face_index(tokens[0], v_count, vt_count, vn_count, &vi0, &ti0, &ni0);
 
             for (int i = 1; i < token_count - 1; i++)
             {
                 int vi1, ti1, ni1;
                 int vi2, ti2, ni2;
-                obj_parse_face_index(tokens[i], &vi1, &ti1, &ni1);
-                obj_parse_face_index(tokens[i + 1], &vi2, &ti2, &ni2);
+                obj_parse_face_index(tokens[i], v_count, vt_count, vn_count, &vi1, &ti1, &ni1);
+                obj_parse_face_index(tokens[i + 1], v_count, vt_count, vn_count, &vi2, &ti2, &ni2);
 
                 // Grow output arrays if needed
                 if (out_cap - out_vert_count < 3)
