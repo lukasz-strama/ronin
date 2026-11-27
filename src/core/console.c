@@ -388,6 +388,60 @@ static bool parse_vector(char *const *tokens, Vec3 *output)
            parse_finite_float(tokens[2], &output->z);
 }
 
+static bool parse_light_direction(const RoninEngine *engine, int count, char *const *args, Vec3 *direction)
+{
+    if (count == 3)
+        return parse_vector(args, direction);
+    if (count != 1)
+        return false;
+
+    const char *name = args[0];
+    if (strcmp(name, "forward") == 0)
+        *direction = roninGetCameraForwardDirection(engine);
+    else if (strcmp(name, "backward") == 0)
+        *direction = vec3_mul(roninGetCameraForwardDirection(engine), -1.0f);
+    else if (strcmp(name, "right") == 0)
+        *direction = roninGetCameraRightDirection(engine);
+    else if (strcmp(name, "left") == 0)
+        *direction = vec3_mul(roninGetCameraRightDirection(engine), -1.0f);
+    else if (strcmp(name, "up") == 0)
+        *direction = roninGetCameraUpDirection(engine);
+    else if (strcmp(name, "down") == 0)
+        *direction = vec3_mul(roninGetCameraUpDirection(engine), -1.0f);
+    else
+        return false;
+    return true;
+}
+
+static bool parse_light_position(const RoninEngine *engine, int count, char *const *args, Vec3 *position)
+{
+    if (count == 3)
+        return parse_vector(args, position);
+    if (count == 1 && strcmp(args[0], "here") == 0)
+    {
+        *position = roninGetCameraPosition(engine);
+        return true;
+    }
+
+    float distance;
+    if (count != 2 || !parse_finite_float(args[1], &distance) || distance < 0.0f)
+        return false;
+
+    Vec3 axis;
+    if (strcmp(args[0], "ahead") == 0)
+        axis = roninGetCameraForwardDirection(engine);
+    else if (strcmp(args[0], "above") == 0)
+        axis = (Vec3){0, 1, 0};
+    else if (strcmp(args[0], "below") == 0)
+        axis = (Vec3){0, -1, 0};
+    else if ((strcmp(args[0], "right") != 0 && strcmp(args[0], "left") != 0) ||
+             !parse_light_direction(engine, 1, args, &axis))
+        return false;
+
+    *position = vec3_add(roninGetCameraPosition(engine), vec3_mul(axis, distance));
+    return isfinite(position->x) && isfinite(position->y) && isfinite(position->z);
+}
+
 static bool parse_rgb(char *const *tokens, uint32_t *output)
 {
     uint64_t r, g, b;
@@ -497,6 +551,15 @@ static const char *light_type_name(RoninLightType type)
     return "unknown";
 }
 
+static void log_light_pose(Console *con, const RoninEngine *engine, RoninLightId id, bool show_position)
+{
+    Vec3 vector;
+    if (show_position && roninGetLightPosition(engine, id, &vector))
+        console_log(con, "Position: (%.6g, %.6g, %.6g)", vector.x, vector.y, vector.z);
+    if (roninGetLightSourceDirection(engine, id, &vector))
+        console_log(con, "Ray direction: (%.4g, %.4g, %.4g)", vector.x, vector.y, vector.z);
+}
+
 static void command_light_info(Console *con, const RoninEngine *engine, RoninLightId id)
 {
     RoninLightType type;
@@ -513,11 +576,7 @@ static void command_light_info(Console *con, const RoninEngine *engine, RoninLig
         console_log(con, "Intensity: %.4g", value);
     if (roninGetLightRange(engine, id, &value))
         console_log(con, "Range: %.4g world units", value);
-    Vec3 vector;
-    if (roninGetLightPosition(engine, id, &vector))
-        console_log(con, "Position: %.4g %.4g %.4g", vector.x, vector.y, vector.z);
-    if (roninGetLightSourceDirection(engine, id, &vector))
-        console_log(con, "Ray direction: %.4g %.4g %.4g", vector.x, vector.y, vector.z);
+    log_light_pose(con, engine, id, true);
     float inner, outer;
     if (roninGetSpotLightConeAngles(engine, id, &inner, &outer))
         console_log(con, "Inner/outer half-angles: %.4g / %.4g degrees",
@@ -529,24 +588,36 @@ static void command_light_add(Console *con, RoninEngine *engine, int count, char
     Vec3 position, direction;
     RoninLightId id = RONIN_INVALID_LIGHT_ID;
 
-    if (count == 5 && strcmp(args[1], "directional") == 0 && parse_vector(args + 2, &direction))
+    if (count >= 3 && strcmp(args[1], "directional") == 0 &&
+        (count == 5 || (count == 3 && strcmp(args[2], "forward") == 0)) &&
+        parse_light_direction(engine, count - 2, args + 2, &direction))
         id = roninCreateDirectionalLight(engine, direction);
-    else if (count == 5 && strcmp(args[1], "point") == 0 && parse_vector(args + 2, &position))
+    else if (count >= 3 && strcmp(args[1], "point") == 0 &&
+             parse_light_position(engine, count - 2, args + 2, &position))
         id = roninCreatePointLight(engine, position);
     else if (count == 8 && strcmp(args[1], "spot") == 0 && parse_vector(args + 2, &position) &&
              parse_vector(args + 5, &direction))
         id = roninCreateSpotLight(engine, position, direction);
+    else if (count >= 3 && strcmp(args[1], "spot") == 0 &&
+             ((count == 3 && strcmp(args[2], "here") == 0) ||
+              (count == 4 && strcmp(args[2], "ahead") == 0)) &&
+             parse_light_position(engine, count - 2, args + 2, &position))
+        id = roninCreateSpotLight(engine, position, roninGetCameraForwardDirection(engine));
     else
     {
         console_log(con, "Usage: light add directional dx dy dz | point x y z");
         console_log(con, "       light add spot x y z dx dy dz");
+        console_log(con, "See 'light' for camera-relative forms.");
         return;
     }
 
     if (id == RONIN_INVALID_LIGHT_ID)
         console_log(con, "Could not create light: invalid direction or pool full");
     else
+    {
         console_log(con, "Created %s light %" PRIu64, args[1], id);
+        log_light_pose(con, engine, id, true);
+    }
 }
 
 static void command_light_clear(RoninEngine *engine, bool reset)
@@ -581,15 +652,14 @@ static bool command_light_change(RoninEngine *engine, RoninLightId id, int count
     }
 
     Vec3 vector;
-    if (count == 5 && parse_vector(args + 2, &vector))
-    {
-        if (strcmp(operation, "position") == 0)
-            return roninSetLightPosition(engine, id, vector);
-        if (strcmp(operation, "move") == 0)
-            return roninMoveLight(engine, id, vector);
-        if (strcmp(operation, "direction") == 0)
-            return roninSetLightSourceDirection(engine, id, vector);
-    }
+    if (strcmp(operation, "position") == 0)
+        return parse_light_position(engine, count - 2, args + 2, &vector) &&
+               roninSetLightPosition(engine, id, vector);
+    if (strcmp(operation, "move") == 0)
+        return count == 5 && parse_vector(args + 2, &vector) && roninMoveLight(engine, id, vector);
+    if (strcmp(operation, "direction") == 0)
+        return parse_light_direction(engine, count - 2, args + 2, &vector) &&
+               roninSetLightSourceDirection(engine, id, vector);
 
     if (count == 3 && strcmp(operation, "enable") == 0)
     {
@@ -620,6 +690,11 @@ static void command_light_help(Console *con)
     console_log(con, " light add directional dx dy dz | point x y z");
     console_log(con, " light add spot x y z dx dy dz");
     console_log(con, " light position|move|direction <id> x y z");
+    console_log(con, " light add point / light position <id>:");
+    console_log(con, "   here | ahead|right|left|above|below <distance>");
+    console_log(con, " light add spot here | ahead <distance>");
+    console_log(con, " light add directional forward");
+    console_log(con, " light direction <id> forward|backward|right|left|up|down");
     console_log(con, " light color <id> r g b");
     console_log(con, " light intensity|range <id> <value>");
     console_log(con, " light cone <id> <inner-deg> <outer-deg>");
@@ -690,7 +765,13 @@ static void command_light(Console *con, RoninEngine *engine, int count, char *co
             console_log(con, "Default light cannot be removed. Use light enable.");
     }
     else if (command_light_change(engine, id, count, args))
+    {
         console_log(con, "Updated light %" PRIu64, id);
+        if (strcmp(operation, "position") == 0 || strcmp(operation, "move") == 0)
+            log_light_pose(con, engine, id, true);
+        else if (strcmp(operation, "direction") == 0)
+            log_light_pose(con, engine, id, false);
+    }
     else
         console_log(con, "Invalid light arguments or unsupported property.");
 }
