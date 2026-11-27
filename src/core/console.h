@@ -58,6 +58,7 @@ typedef struct
     DemoEntity entities[DEMO_ENTITY_SLOT_LIMIT];
     int entity_slot_count;
     char *current_map_path;
+    RoninLightId level_sun;
     GameState *state;
     RoninEntityId selected_entity;
     bool *debug_aabb;

@@ -548,6 +548,20 @@ static bool create_demo_scene(DemoState *demo)
         .state = &demo->mode, .debug_aabb = &demo->debug_aabb};
 
     float floor_half = FLOOR_TOTAL_SIZE / 2.0f;
+    float light_offset = floor_half - 1.5f;
+    RoninLightId red_light = roninCreatePointLight(engine, (Vec3){-light_offset, 3.0f, light_offset});
+    RoninLightId blue_light = roninCreatePointLight(engine, (Vec3){light_offset, 3.0f, light_offset});
+    if (!roninSetLightColor(engine, red_light, 0xFFFF3030) ||
+        !roninSetLightColor(engine, blue_light, 0xFF3868FF) ||
+        !roninSetLightIntensity(engine, red_light, 2.5f) ||
+        !roninSetLightIntensity(engine, blue_light, 2.5f) ||
+        !roninSetLightRange(engine, red_light, 12.0f) ||
+        !roninSetLightRange(engine, blue_light, 12.0f))
+    {
+        LOG_ERROR("Failed to configure demo corner lights");
+        return false;
+    }
+
     float tile_center = FLOOR_TILE_SIZE / 2.0f;
     for (int row = 0; row < FLOOR_GRID_SIZE; row++)
     {

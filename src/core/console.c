@@ -157,6 +157,12 @@ int demo_get_entity_slot(const CommandContext *ctx, RoninEntityId entity)
     return -1;
 }
 
+static void clear_level_sun(CommandContext *ctx)
+{
+    roninDestroyLight(ctx->engine, ctx->level_sun);
+    ctx->level_sun = RONIN_INVALID_LIGHT_ID;
+}
+
 static int load_demo_map(const char *path, CommandContext *ctx)
 {
     char *saved_path = malloc(strlen(path) + 1);
@@ -170,6 +176,7 @@ static int load_demo_map(const char *path, CommandContext *ctx)
         return 1;
     }
 
+    clear_level_sun(ctx);
     RoninEntityId entity;
     while ((entity = roninGetEntityIdAtIndex(ctx->engine, 0)))
         roninDestroyEntity(ctx->engine, entity);
@@ -201,6 +208,24 @@ static bool spawn_demo_entity(CommandContext *ctx, const RoninModel *model, Vec3
     return true;
 }
 
+static void spawn_level_sun(CommandContext *ctx, Vec3 toward_sun)
+{
+    RoninEngine *engine = ctx->engine;
+    if (roninIsLightValid(engine, ctx->level_sun))
+        return;
+
+    RoninLightId sun = roninCreateDirectionalLight(engine, vec3_mul(toward_sun, -1.0f));
+    if (!roninSetLightColor(engine, sun, 0xFFFFE4B8u) ||
+        !roninSetLightIntensity(engine, sun, 0.24f))
+    {
+        roninDestroyLight(engine, sun);
+        LOG_WARN("Could not create level sun");
+        return;
+    }
+
+    ctx->level_sun = sun;
+}
+
 static int load_demo_level(const char *path, CommandContext *ctx)
 {
     RoninEngine *engine = ctx->engine;
@@ -219,6 +244,7 @@ static int load_demo_level(const char *path, CommandContext *ctx)
     }
     else
     {
+        clear_level_sun(ctx);
         // Keep static scenery when the level supplies only entity definitions.
         for (int i = 0; i < ctx->entity_slot_count; i++)
         {
@@ -249,6 +275,8 @@ static int load_demo_level(const char *path, CommandContext *ctx)
             spawn_demo_entity(ctx, ctx->teapot, definition.position, 0.4f, "teapot");
         else if (strcmp(definition.type, "cube") == 0)
             spawn_demo_entity(ctx, ctx->cube, definition.position, 1.0f, "cube");
+        else if (strcmp(definition.type, "light_sun") == 0)
+            spawn_level_sun(ctx, definition.position);
         else if (strcmp(definition.type, "light_point") == 0)
             LOG_INFO("Light point at (%.1f, %.1f, %.1f) - not implemented yet",
                      definition.position.x, definition.position.y, definition.position.z);
@@ -297,6 +325,14 @@ static int save_demo_level(const char *path, const CommandContext *ctx)
                     rotation.y * (180.0f / 3.14159265f));
             saved++;
         }
+    }
+
+    Vec3 ray_direction;
+    if (roninGetLightSourceDirection(ctx->engine, ctx->level_sun, &ray_direction))
+    {
+        fprintf(fp, "entity light_sun  %.6g  %.6g  %.6g\n",
+                -ray_direction.x, -ray_direction.y, -ray_direction.z);
+        saved++;
     }
 
     if (fclose(fp) != 0)

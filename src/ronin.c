@@ -1815,6 +1815,7 @@ bool roninGetLightType(const RoninEngine *engine, RoninLightId light, RoninLight
     case RENDER_LIGHT_DIRECTIONAL: *type = RONIN_LIGHT_DIRECTIONAL; break;
     case RENDER_LIGHT_POINT: *type = RONIN_LIGHT_POINT; break;
     case RENDER_LIGHT_SPOT: *type = RONIN_LIGHT_SPOT; break;
+    default: return false;
     }
     return true;
 }
