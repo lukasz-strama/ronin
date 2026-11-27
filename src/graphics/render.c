@@ -61,13 +61,65 @@ static uint32_t g_fog_color = 0xFF818181; // Grey
 static uint32_t g_skybox_top = 0xFF0000AA;    // Deep blue
 static uint32_t g_skybox_bottom = 0xFF808080; // Grey
 
-static RenderShadingMode g_shading = RENDER_SHADING_FLAT;
-static Vec3 g_light_direction;
+typedef struct
+{
+    RenderLightType type;
+    Vec3 position, direction, color;
+    double range_squared;
+    float inner_cosine, outer_cosine;
+} PreparedLight;
 
-void render_set_shading(RenderShadingMode mode, Vec3 light_direction)
+static RenderShadingMode g_shading = RENDER_SHADING_FLAT;
+static struct
+{
+    PreparedLight lights[RENDER_MAX_LIGHTS];
+    size_t count;
+    Vec3 ambient, camera;
+    bool legacy;
+} g_lighting = {.legacy = true};
+
+static Vec3 light_color(uint32_t color, float intensity)
+{
+    return vec3_mul((Vec3){(float)((color >> 16) & 255), (float)((color >> 8) & 255),
+                           (float)(color & 255)}, intensity / 255.0f);
+}
+
+void render_prepare_lighting(RenderShadingMode mode, const RenderLighting *lighting, Vec3 camera)
 {
     g_shading = mode;
-    g_light_direction = light_direction;
+    if (mode == RENDER_SHADING_UNLIT)
+        return;
+
+    const RenderLight *sun = &lighting->lights[0];
+    g_lighting.legacy = lighting->ambient_color == RENDER_DEFAULT_LIGHT_COLOR &&
+                        lighting->ambient_intensity == RENDER_DEFAULT_AMBIENT &&
+                        sun->enabled && sun->color == RENDER_DEFAULT_LIGHT_COLOR &&
+                        sun->intensity == RENDER_DEFAULT_DIRECTIONAL_INTENSITY;
+    g_lighting.camera = camera;
+    g_lighting.ambient = light_color(lighting->ambient_color, lighting->ambient_intensity);
+    g_lighting.count = 0;
+
+    for (size_t i = 0; i < RENDER_MAX_LIGHTS; i++)
+    {
+        const RenderLight *source = &lighting->lights[i];
+        if (!source->id || !source->enabled || source->intensity == 0.0f ||
+            (source->color & 0xFFFFFFu) == 0)
+            continue;
+        if (i != 0)
+            g_lighting.legacy = false;
+
+        PreparedLight *light = &g_lighting.lights[g_lighting.count++];
+        *light = (PreparedLight){
+            .type = source->type, .position = source->position, .direction = source->direction,
+            .color = light_color(source->color, source->intensity),
+            .range_squared = (double)source->range * source->range,
+        };
+        if (source->type == RENDER_LIGHT_SPOT)
+        {
+            light->inner_cosine = cosf(source->inner_angle);
+            light->outer_cosine = cosf(source->outer_angle);
+        }
+    }
 }
 
 bool render_uses_vertex_normals(void)
@@ -88,6 +140,7 @@ typedef struct
     RenderShadingMode shading;
     // Diffuse/specular for Gouraud, world position/normal for Phong, divided by clip W.
     Vec3 primary[3], secondary[3];
+    RenderMaterial material;
 } RenderCmd;
 
 static RenderCmd *g_cmd_buffer = NULL;
@@ -534,10 +587,73 @@ static uint32_t shade_texel(const RenderCmd *cmd, float u, float v, float w)
     return apply_fog(0xFF000000 | (r << 16) | (g << 8) | b, w);
 }
 
-static Vec3 directional_diffuse(Vec3 normal)
+static void evaluate_lighting(Vec3 position, Vec3 normal, RenderMaterial material,
+                              Vec3 *diffuse, Vec3 *specular)
 {
-    float value = 0.15f + 0.85f * fmaxf(0.0f, vec3_dot(normal, g_light_direction));
-    return (Vec3){value, value, value};
+    *diffuse = g_lighting.ambient;
+    *specular = (Vec3){0};
+
+    bool glossy = material.specular.x > 0 || material.specular.y > 0 || material.specular.z > 0;
+    Vec3 view = {0};
+    if (glossy)
+    {
+        view = vec3_normalize(vec3_sub(g_lighting.camera, position));
+        glossy = vec3_dot(normal, view) > 0.0f;
+    }
+
+    for (size_t i = 0; i < g_lighting.count; i++)
+    {
+        const PreparedLight *light = &g_lighting.lights[i];
+        Vec3 to_light = vec3_mul(light->direction, -1.0f);
+        float attenuation = 1.0f;
+        if (light->type != RENDER_LIGHT_DIRECTIONAL)
+        {
+            double x = (double)light->position.x - position.x;
+            double y = (double)light->position.y - position.y;
+            double z = (double)light->position.z - position.z;
+            double distance_squared = x * x + y * y + z * z;
+            if (!(distance_squared > 0.0 && distance_squared < light->range_squared))
+                continue;
+
+            double inverse_distance = 1.0 / sqrt(distance_squared);
+            to_light = (Vec3){(float)(x * inverse_distance), (float)(y * inverse_distance),
+                              (float)(z * inverse_distance)};
+            attenuation = (float)(1.0 - distance_squared / light->range_squared);
+            attenuation *= attenuation;
+
+            if (light->type == RENDER_LIGHT_SPOT)
+            {
+                float cosine = -vec3_dot(to_light, light->direction);
+                if (cosine <= light->outer_cosine)
+                    continue;
+                if (cosine < light->inner_cosine)
+                {
+                    float t = (cosine - light->outer_cosine) /
+                              (light->inner_cosine - light->outer_cosine);
+                    attenuation *= t * t * (3.0f - 2.0f * t);
+                }
+            }
+        }
+
+        float lambert = vec3_dot(normal, to_light);
+        if (!(lambert > 0.0f))
+            continue;
+
+        *diffuse = vec3_add(*diffuse, vec3_mul(light->color, attenuation * fminf(lambert, 1.0f)));
+        if (glossy)
+        {
+            Vec3 halfway = vec3_normalize(vec3_add(view, to_light));
+            float alignment = fminf(1.0f, vec3_dot(normal, halfway));
+            if (alignment > 0.0f)
+            {
+                float strength = attenuation * powf(alignment, material.shininess);
+                Vec3 tinted = {light->color.x * material.specular.x,
+                               light->color.y * material.specular.y,
+                               light->color.z * material.specular.z};
+                *specular = vec3_add(*specular, vec3_mul(tinted, strength));
+            }
+        }
+    }
 }
 
 static Vec3 interpolate_attribute(const Vec3 attribute[3], Vec3 barycentric, float w)
@@ -564,15 +680,21 @@ static uint32_t shade_fragment(const RenderCmd *cmd, float u, float v, float w, 
     uint32_t base = cmd->tex ? texture_sample(cmd->tex, u, v) : cmd->color;
     Vec3 diffuse;
     Vec3 specular = {0};
-    if (cmd->shading == RENDER_SHADING_GOURAUD)
+    if (cmd->shading == RENDER_SHADING_FLAT)
+    {
+        diffuse = cmd->primary[0];
+        specular = cmd->secondary[0];
+    }
+    else if (cmd->shading == RENDER_SHADING_GOURAUD)
     {
         diffuse = interpolate_attribute(cmd->primary, barycentric, w);
         specular = interpolate_attribute(cmd->secondary, barycentric, w);
     }
     else
     {
+        Vec3 position = interpolate_attribute(cmd->primary, barycentric, w);
         Vec3 normal = interpolate_attribute(cmd->secondary, barycentric, w);
-        diffuse = directional_diffuse(vec3_normalize(normal));
+        evaluate_lighting(position, vec3_normalize(normal), cmd->material, &diffuse, &specular);
     }
     return apply_fog(apply_lighting(base, diffuse, specular), w);
 }
@@ -765,18 +887,27 @@ void render_fill_triangle_textured(
 }
 
 int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *texture,
-                          float intensity, int *clip_trivial)
+                          Vec3 face_normal, Vec3 light_direction, float legacy_ambient,
+                          int *clip_trivial)
 {
     ClipResult result = clip_classify(poly);
     if (result == CLIP_REJECT)
         return 0;
 
     bool vertex_normals = render_uses_vertex_normals();
+    bool lit_flat = g_shading == RENDER_SHADING_FLAT && !g_lighting.legacy;
+    float intensity = 1.0f;
+    Vec3 diffuse = {0}, specular = {0};
+    RenderMaterial material = {0};
+
     if (g_shading == RENDER_SHADING_GOURAUD)
     {
         poly->interpolate_lighting = true;
         for (int i = 0; i < 3; i++)
-            poly->vertices[i].diffuse = directional_diffuse(poly->vertices[i].normal);
+        {
+            ClipVertex *v = &poly->vertices[i];
+            evaluate_lighting(v->world, v->normal, material, &v->diffuse, &v->specular);
+        }
     }
     else if (g_shading == RENDER_SHADING_PHONG)
     {
@@ -784,11 +915,23 @@ int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *text
     }
     else
     {
-        if (g_shading == RENDER_SHADING_UNLIT)
-            intensity = 1.0f;
+        if (lit_flat)
+        {
+            Vec3 center = vec3_add(vec3_add(vec3_mul(poly->vertices[0].world, 1.0f / 3.0f),
+                                            vec3_mul(poly->vertices[1].world, 1.0f / 3.0f)),
+                                   vec3_mul(poly->vertices[2].world, 1.0f / 3.0f));
+            evaluate_lighting(center, face_normal, material, &diffuse, &specular);
+        }
+        else if (g_shading == RENDER_SHADING_FLAT)
+        {
+            float lambert = fmaxf(0.0f, vec3_dot(face_normal, light_direction));
+            intensity = legacy_ambient + lambert * (1.0f - legacy_ambient);
+        }
+
         if (!texture)
         {
-            color = render_shade_color(color, intensity);
+            color = lit_flat ? apply_lighting(color, diffuse, specular) :
+                               render_shade_color(color, intensity);
             for (int i = 0; i < 3; i++)
                 poly->vertices[i].color = color;
         }
@@ -807,7 +950,7 @@ int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *text
         const ClipVertex *c = &poly->vertices[i + 1];
         ProjectedVertex pb = render_project_vertex(b->position);
         ProjectedVertex pc = render_project_vertex(c->position);
-        if (vertex_normals)
+        if (vertex_normals || (lit_flat && texture))
         {
             RenderCmd cmd = {
                 .x0 = (int)pa.screen.x, .y0 = (int)pa.screen.y,
@@ -816,10 +959,10 @@ int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *text
                 .z0 = pa.z, .z1 = pb.z, .z2 = pc.z,
                 .w0 = a->position.w, .w1 = b->position.w, .w2 = c->position.w,
                 .u0 = a->u, .v0 = a->v, .u1 = b->u, .v1 = b->v, .u2 = c->u, .v2 = c->v,
-                .tex = texture, .color = color, .shading = g_shading,
+                .tex = texture, .color = color, .shading = g_shading, .material = material,
             };
             const ClipVertex *vertices[3] = {a, b, c};
-            for (int k = 0; k < 3; k++)
+            for (int k = 0; vertex_normals && k < 3; k++)
             {
                 const ClipVertex *v = vertices[k];
                 float inv_w = 1.0f / v->position.w;
@@ -833,6 +976,11 @@ int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *text
                     cmd.primary[k] = vec3_mul(v->world, inv_w);
                     cmd.secondary[k] = vec3_mul(v->normal, inv_w);
                 }
+            }
+            if (lit_flat)
+            {
+                cmd.primary[0] = diffuse;
+                cmd.secondary[0] = specular;
             }
             if (g_threaded && threadpool_is_active())
                 submit_command(&cmd);

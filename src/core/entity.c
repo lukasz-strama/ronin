@@ -187,11 +187,6 @@ static void render_mesh_flat(const Entity *ent, Mat4 model, Mat4 vp,
             continue;
         }
 
-        float intensity = vec3_dot(normal, light_dir);
-        if (intensity < 0)
-            intensity = 0;
-        intensity = 0.2f + intensity * 0.8f;
-
         Vec4 t0 = mat4_mul_vec4(mvp, vec4_from_vec3(lv0, 1.0f));
         Vec4 t1 = mat4_mul_vec4(mvp, vec4_from_vec3(lv1, 1.0f));
         Vec4 t2 = mat4_mul_vec4(mvp, vec4_from_vec3(lv2, 1.0f));
@@ -201,7 +196,8 @@ static void render_mesh_flat(const Entity *ent, Mat4 model, Mat4 vp,
             {.position = t1, .u = 0, .v = 0, .world = wv1, .normal = normal},
             {.position = t2, .u = 0, .v = 0, .world = wv2, .normal = normal},
         }};
-        int drawn = render_submit_polygon(&poly, face.color, NULL, intensity, clip_trivial);
+        int drawn = render_submit_polygon(&poly, face.color, NULL,
+                                          normal, light_dir, 0.2f, clip_trivial);
         if (tri_drawn)
             *tri_drawn += drawn;
     }
@@ -244,11 +240,6 @@ static void render_mesh_textured(const Entity *ent, Mat4 model, Mat4 vp,
             continue;
         }
 
-        float intensity = vec3_dot(normal, light_dir);
-        if (intensity < 0)
-            intensity = 0;
-        intensity = 0.3f + intensity * 0.7f;
-
         // Meshes without explicit UVs use world XZ projection.
         const Vec2UV *uv = m->face_uvs && !ent->world_space_texture ? m->face_uvs + 3 * (size_t)i : NULL;
         float us = ent->uv_scale;
@@ -265,7 +256,8 @@ static void render_mesh_textured(const Entity *ent, Mat4 model, Mat4 vp,
             {.position = t1, .u = u1, .v = vt1, .world = wv1, .normal = normal},
             {.position = t2, .u = u2, .v = vt2, .world = wv2, .normal = normal},
         }};
-        int drawn = render_submit_polygon(&poly, face.color, ent->texture, intensity, clip_trivial);
+        int drawn = render_submit_polygon(&poly, face.color, ent->texture,
+                                          normal, light_dir, 0.3f, clip_trivial);
         if (tri_drawn)
             *tri_drawn += drawn;
     }
@@ -324,11 +316,6 @@ static void render_obj_flat(const Entity *ent, Mat4 model, Mat4 vp,
             continue;
         }
 
-        float intensity = vec3_dot(normal, light_dir);
-        if (intensity < 0)
-            intensity = 0;
-        intensity = 0.15f + intensity * 0.85f;
-
         const Texture *tex = ent->texture;
         if (!tex && m->textures && face.texture_id >= 0 && face.texture_id < m->texture_count)
             tex = &m->textures[face.texture_id];
@@ -348,7 +335,8 @@ static void render_obj_flat(const Entity *ent, Mat4 model, Mat4 vp,
                 poly.vertices[k].normal = vec3_dot(n, n) > 0 ? n : normal;
             }
         }
-        int drawn = render_submit_polygon(&poly, face.color, tex, intensity, clip_trivial);
+        int drawn = render_submit_polygon(&poly, face.color, tex,
+                                          normal, light_dir, 0.15f, clip_trivial);
         if (tri_drawn)
             *tri_drawn += drawn;
     }

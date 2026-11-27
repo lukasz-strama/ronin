@@ -51,12 +51,52 @@ typedef enum
     RENDER_SHADING_PHONG
 } RenderShadingMode;
 
-void render_set_shading(RenderShadingMode mode, Vec3 light_direction);
+#define RENDER_MAX_LIGHTS 16
+#define RENDER_DEFAULT_AMBIENT 0.15f
+#define RENDER_DEFAULT_DIRECTIONAL_INTENSITY 0.85f
+#define RENDER_DEFAULT_LIGHT_COLOR 0xFFFFFFFFu
+#define RENDER_MAX_LIGHT_INTENSITY 1000.0f
+#define RENDER_DEFAULT_SHININESS 32.0f
+#define RENDER_MAX_SHININESS 1000.0f
+
+typedef enum
+{
+    RENDER_LIGHT_DIRECTIONAL,
+    RENDER_LIGHT_POINT,
+    RENDER_LIGHT_SPOT
+} RenderLightType;
+
+typedef struct
+{
+    uint64_t id;
+    RenderLightType type;
+    Vec3 position, direction;
+    uint32_t color;
+    float intensity, range;
+    float inner_angle, outer_angle;
+    bool enabled;
+} RenderLight;
+
+typedef struct
+{
+    RenderLight lights[RENDER_MAX_LIGHTS]; // Slot zero is the permanent default light.
+    uint32_t ambient_color;
+    float ambient_intensity;
+} RenderLighting;
+
+typedef struct
+{
+    Vec3 specular;
+    float shininess;
+} RenderMaterial;
+
+void render_prepare_lighting(RenderShadingMode mode, const RenderLighting *lighting, Vec3 camera);
 bool render_uses_vertex_normals(void);
 
 // Clips and submits the triangles for a polygon initialized with three vertices.
 int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *texture,
-                          float intensity, int *clip_trivial);
+                          Vec3 face_normal, Vec3 light_direction, float legacy_ambient,
+                          int *clip_trivial);
 
 void render_draw_aabb(AABB box, Mat4 vp, uint32_t color);
 void render_draw_3d_line(Vec3 start, Vec3 end, Mat4 vp, uint32_t color);

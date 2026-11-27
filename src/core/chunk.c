@@ -340,11 +340,6 @@ static void render_chunk_flat(const WorldChunk *ch, Mat4 vp,
             continue;
         }
 
-        float intensity = vec3_dot(normal, light_dir);
-        if (intensity < 0)
-            intensity = 0;
-        intensity = 0.15f + intensity * 0.85f;
-
         const Texture *tex = textures && face.texture_id >= 0 && face.texture_id < texture_count ?
             &textures[face.texture_id] : NULL;
 
@@ -357,7 +352,8 @@ static void render_chunk_flat(const WorldChunk *ch, Mat4 vp,
                 .normal = vec3_dot(vertex->normal, vertex->normal) > 0 ? vertex->normal : normal,
             };
         }
-        int drawn = render_submit_polygon(&poly, face.color, tex, intensity, clip_trivial);
+        int drawn = render_submit_polygon(&poly, face.color, tex,
+                                          normal, light_dir, 0.15f, clip_trivial);
         if (tri_drawn)
             *tri_drawn += drawn;
     }

@@ -56,7 +56,7 @@ struct RoninEngine
     OBJMesh world_mesh;
     CollisionGrid collision_grid;
     ChunkGrid chunk_grid;
-    Vec3 light_direction;
+    RenderLighting lighting;
     RoninShadingMode shading_mode;
     RenderStats statistics;
     Font default_font;
@@ -81,6 +81,7 @@ struct RoninEngine
 };
 
 static RoninEngine *s_active_engine;
+static uint64_t s_last_light_id;
 
 RoninEngineConfiguration roninGetDefaultEngineConfiguration(void)
 {
@@ -182,6 +183,12 @@ RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration)
         return NULL;
     }
 
+    if (s_last_light_id == UINT64_MAX)
+    {
+        LOG_ERROR("Ran out of light identifiers");
+        return NULL;
+    }
+
     RoninEngine *engine = calloc(1, sizeof(*engine));
     if (!engine)
     {
@@ -231,7 +238,13 @@ RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration)
     scene_init(&engine->scene);
     camera_init(&engine->camera, (Vec3){0}, 0, 0);
 
-    engine->light_direction = vec3_normalize((Vec3){0.5f, 1.0f, -0.5f});
+    engine->lighting.ambient_color = RENDER_DEFAULT_LIGHT_COLOR;
+    engine->lighting.ambient_intensity = RENDER_DEFAULT_AMBIENT;
+    engine->lighting.lights[0] = (RenderLight){
+        .id = ++s_last_light_id, .type = RENDER_LIGHT_DIRECTIONAL, .enabled = true,
+        .direction = vec3_normalize((Vec3){-0.5f, -1.0f, 0.5f}),
+        .color = RENDER_DEFAULT_LIGHT_COLOR, .intensity = RENDER_DEFAULT_DIRECTIONAL_INTENSITY,
+    };
     engine->shading_mode = RONIN_SHADING_FLAT;
     engine->frustum_culling = true;
     engine->backface_culling = true;
@@ -1550,7 +1563,7 @@ bool roninSetLightDirection(RoninEngine *engine, Vec3 direction)
     if (!isfinite(length) || length <= 0.0f)
         return false;
 
-    engine->light_direction = vec3_mul(direction, 1.0f / length);
+    engine->lighting.lights[0].direction = vec3_mul(direction, -1.0f / length);
     return true;
 }
 
@@ -1638,26 +1651,20 @@ void roninRenderScene(RoninEngine *engine)
     Frustum planes = frustum_extract(vp);
     const Frustum *frustum = engine->frustum_culling ? &planes : NULL;
     Vec3 camera_position = engine->camera.position;
-    Vec3 light_direction = engine->light_direction;
+    Vec3 light_direction = vec3_mul(engine->lighting.lights[0].direction, -1.0f);
     bool backface_culling = engine->backface_culling;
     bool threaded = render_get_threaded() && threadpool_is_active();
     RenderStats stats = {0};
 
+    RenderShadingMode shading = RENDER_SHADING_FLAT;
     switch (engine->shading_mode)
     {
-    case RONIN_SHADING_UNLIT:
-        render_set_shading(RENDER_SHADING_UNLIT, light_direction);
-        break;
-    case RONIN_SHADING_FLAT:
-        render_set_shading(RENDER_SHADING_FLAT, light_direction);
-        break;
-    case RONIN_SHADING_GOURAUD:
-        render_set_shading(RENDER_SHADING_GOURAUD, light_direction);
-        break;
-    case RONIN_SHADING_PHONG:
-        render_set_shading(RENDER_SHADING_PHONG, light_direction);
-        break;
+    case RONIN_SHADING_UNLIT: shading = RENDER_SHADING_UNLIT; break;
+    case RONIN_SHADING_FLAT: break;
+    case RONIN_SHADING_GOURAUD: shading = RENDER_SHADING_GOURAUD; break;
+    case RONIN_SHADING_PHONG: shading = RENDER_SHADING_PHONG; break;
     }
+    render_prepare_lighting(shading, &engine->lighting, camera_position);
 
     render_clear_gradient();
     render_clear_zbuffer();
