@@ -33,6 +33,8 @@ OBJDIR  = build
 OBJ     = $(patsubst src/%.c,$(OBJDIR)/%.o,$(SRC))
 DEMO_OBJ = $(OBJDIR)/examples/demo.o
 DEMO_SUPPORT_OBJ = $(patsubst src/%.c,$(OBJDIR)/%.o,$(DEMO_SRC))
+MINIMAL_OBJ = $(OBJDIR)/examples/minimal.o
+MINIMAL_TARGET = $(OBJDIR)/examples/minimal
 
 STB_IMAGE_URL = https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
 STB_IMAGE_DEST = src/graphics/stb_image.h
@@ -41,12 +43,20 @@ all: demo
 
 demo: $(TARGET)
 
+minimal: $(MINIMAL_TARGET)
+
+run-minimal: $(MINIMAL_TARGET)
+	$(abspath $(MINIMAL_TARGET))
+
 $(LIBRARY): $(OBJ) Makefile
 	rm -f $@
 	$(AR) rcs $@ $(OBJ)
 
 $(TARGET): $(DEMO_OBJ) $(DEMO_SUPPORT_OBJ) $(LIBRARY)
 	$(CC) $^ -o $(TARGET) $(LDFLAGS)
+
+$(MINIMAL_TARGET): $(MINIMAL_OBJ) $(LIBRARY)
+	$(CC) $^ -o $@ $(LDFLAGS)
 
 $(STB_IMAGE_DEST):
 	@echo "Downloading stb_image.h..."
@@ -64,7 +74,7 @@ $(OBJDIR)/%.o: src/%.c $(STB_IMAGE_DEST) Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(DEMO_OBJ): examples/demo.c Makefile
+$(OBJDIR)/examples/%.o: examples/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
@@ -92,6 +102,6 @@ bench: $(OBJDIR)/bench_render
 	./$(OBJDIR)/bench_render fc4
 	./$(OBJDIR)/bench_render curvedm
 
--include $(OBJ:.o=.d) $(DEMO_OBJ:.o=.d) $(DEMO_SUPPORT_OBJ:.o=.d)
+-include $(OBJ:.o=.d) $(DEMO_OBJ:.o=.d) $(DEMO_SUPPORT_OBJ:.o=.d) $(MINIMAL_OBJ:.o=.d)
 
-.PHONY: all demo clean run test bench
+.PHONY: all demo minimal run-minimal clean run test bench
