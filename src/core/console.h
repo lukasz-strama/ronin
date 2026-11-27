@@ -22,6 +22,7 @@ typedef struct
 
     char log[CONSOLE_LOG_LINES][CONSOLE_LOG_LINE_LEN];
     int log_count;
+    void (*log_sink)(const char *line);
     int scroll_offset; // 0 = standard (bottom), > 0 = lines scrolled up
 
     bool wireframe;
@@ -48,6 +49,7 @@ typedef struct
     RoninEntityId id;
     const char *level_type;
     float hit_timer;
+    int collider_index;
 } DemoEntity;
 
 typedef struct
@@ -57,7 +59,10 @@ typedef struct
     const RoninModel *cube;
     DemoEntity entities[DEMO_ENTITY_SLOT_LIMIT];
     int entity_slot_count;
+    int first_entity_slot;
     char *current_map_path;
+    char *current_level_path;
+    RoninLevel *current_level;
     RoninLightId level_sun;
     GameState *state;
     RoninEntityId selected_entity;
@@ -68,6 +73,15 @@ bool demo_track_entity(CommandContext *ctx, RoninEntityId entity, const char *le
 int demo_get_entity_slot(const CommandContext *ctx, RoninEntityId entity);
 bool console_report_entity(Console *con, const CommandContext *ctx, RoninEntityId entity,
                            const char *action, const Vec3 *projectile_position);
+void demo_add_entity_collider(CommandContext *ctx, RoninEntityId entity);
+void demo_refresh_entity_collider(CommandContext *ctx, RoninEntityId entity);
+bool demo_remove_entity(CommandContext *ctx, RoninEntityId entity);
+RoninEntityId spawn_demo_entity(CommandContext *ctx, const RoninModel *model, Vec3 position,
+                       float scale, const char *level_type);
+int load_demo_map(const char *path, CommandContext *ctx);
+int load_demo_level(const char *path, CommandContext *ctx);
+int save_demo_level(const char *path, const CommandContext *ctx);
+void console_execute_command(Console *con, CommandContext *ctx, const char *command);
 void console_execute(Console *con, CommandContext *ctx);
 
 #endif

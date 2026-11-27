@@ -105,3 +105,48 @@ bench: $(OBJDIR)/bench_render
 -include $(OBJ:.o=.d) $(DEMO_OBJ:.o=.d) $(DEMO_SUPPORT_OBJ:.o=.d) $(MINIMAL_OBJ:.o=.d)
 
 .PHONY: all demo minimal run-minimal clean run test bench
+
+# Optional inspector and demo bridge. Default builds do not fetch these dependencies.
+CJSON_DIR ?= $(OBJDIR)/inspector-cjson
+CJSON_URL = https://raw.githubusercontent.com/DaveGamble/cJSON/c859b25da02955fef659d658b8f324b5cde87be3
+INSPECTABLE = $(OBJDIR)/ronin-inspectable
+BRIDGE_OBJ = $(OBJDIR)/inspectable/bridge.o
+INSPECTABLE_DEMO_OBJ = $(OBJDIR)/inspectable/demo.o
+INSPECTOR_BUILD ?= $(OBJDIR)/inspector
+INSPECTOR_CMAKE_FLAGS ?=
+
+$(CJSON_DIR)/cJSON.c $(CJSON_DIR)/cJSON.h:
+	@mkdir -p $(CJSON_DIR)
+	curl -fsSL "$(CJSON_URL)/$(@F)" -o "$@.tmp"
+	mv "$@.tmp" "$@"
+
+$(OBJDIR)/inspectable/cJSON.o: $(CJSON_DIR)/cJSON.c $(CJSON_DIR)/cJSON.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BRIDGE_OBJ): examples/inspector_bridge/bridge.c $(CJSON_DIR)/cJSON.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -I $(CJSON_DIR) -MMD -MP -c $< -o $@
+
+$(INSPECTABLE_DEMO_OBJ): examples/demo.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DRONIN_INSPECTABLE -MMD -MP -c $< -o $@
+
+$(INSPECTABLE): $(INSPECTABLE_DEMO_OBJ) $(BRIDGE_OBJ) $(OBJDIR)/inspectable/cJSON.o $(DEMO_SUPPORT_OBJ) $(LIBRARY)
+	$(CC) $^ -o $@ $(LDFLAGS)
+
+inspectable: $(INSPECTABLE)
+
+run-inspectable: $(INSPECTABLE)
+	./$(INSPECTABLE)
+
+inspector:
+	cmake -S tools/inspector -B $(INSPECTOR_BUILD) -DCMAKE_BUILD_TYPE=Release $(INSPECTOR_CMAKE_FLAGS)
+	cmake --build $(INSPECTOR_BUILD) --parallel
+
+run-inspector: inspector
+	./$(INSPECTOR_BUILD)/ronin-inspector
+
+-include $(BRIDGE_OBJ:.o=.d) $(INSPECTABLE_DEMO_OBJ:.o=.d)
+
+.PHONY: inspectable run-inspectable inspector run-inspector

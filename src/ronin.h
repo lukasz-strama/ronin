@@ -178,6 +178,18 @@ bool roninLoadWorldGeometryFromFile(RoninEngine *engine, const char *path);
 
 typedef struct
 {
+    int vertices, triangles, materials, textures, chunks;
+    int chunkColumns, chunkRows, chunkLayers;
+    int collisionColumns, collisionRows, collisionLayers;
+    float chunkSize, collisionCellSize;
+    AABB bounds;
+} RoninWorldGeometryStatistics;
+
+// Returns false when no world geometry is loaded, leaving the output unchanged.
+bool roninGetWorldGeometryStatistics(const RoninEngine *engine, RoninWorldGeometryStatistics *statistics);
+
+typedef struct
+{
     const char *type;
     Vec3 position;
     float yaw; // Radians.

@@ -8,6 +8,9 @@
 #include "ronin.h"
 #include "core/log.h"
 #include "core/console.h"
+#ifdef RONIN_INSPECTABLE
+#include "inspector_bridge/bridge.h"
+#endif
 
 #define COLOR_BLACK 0xFF000000
 #define COLOR_WHITE 0xFFFFFFFF
@@ -71,6 +74,9 @@ typedef enum
 typedef struct
 {
     RoninEngine *engine;
+#ifdef RONIN_INSPECTABLE
+    uint64_t scene_render_ticks;
+#endif
     Console console;
     CommandContext commands;
     GameState mode;
@@ -594,7 +600,7 @@ static bool create_demo_scene(DemoState *demo)
             return false;
 
         roninSetEntityRotationSpeed(engine, entity, (Vec3){0, 0.8f, 0});
-        roninAddCameraColliderFromEntity(engine, entity);
+        demo_add_entity_collider(&demo->commands, entity);
     }
 
     RoninEntityId teapot_entity = roninCreateEntityFromModel(engine, teapot, (Vec3){3.0f, 0.0f, -3.0f}, 0.4f);
@@ -613,7 +619,7 @@ static bool create_demo_scene(DemoState *demo)
         .min = {-floor_half - wall_thick, -1, -floor_half}, .max = {-floor_half, 10, floor_half}});
     roninAddCameraCollider(engine, (AABB){
         .min = {floor_half, -1, -floor_half}, .max = {floor_half + wall_thick, 10, floor_half}});
-    roninAddCameraColliderFromEntity(engine, teapot_entity);
+    demo_add_entity_collider(&demo->commands, teapot_entity);
 
     LOG_INFO("Scene populated: %d entities", roninGetEntityCount(engine));
     LOG_INFO("Registered %d colliders", roninGetCameraColliderCount(engine));
@@ -1022,7 +1028,13 @@ static void render_demo(DemoState *demo)
     roninSetFrustumCullingEnabled(engine, demo->frustum_culling);
     roninSetBackfaceCullingEnabled(engine, demo->console.backface_cull);
     roninSetWireframeEnabled(engine, demo->console.wireframe);
+#ifdef RONIN_INSPECTABLE
+    uint64_t render_start = SDL_GetPerformanceCounter();
+#endif
     roninRenderScene(engine);
+#ifdef RONIN_INSPECTABLE
+    demo->scene_render_ticks = SDL_GetPerformanceCounter() - render_start;
+#endif
     draw_debug_overlays(demo);
     draw_application_interface(demo);
 }
@@ -1062,27 +1074,59 @@ int main(int argc, char *argv[])
     roninSetRelativeMouseModeEnabled(engine, true);
     LOG_INFO("Entering main loop (WASD + Mouse, ESC=Pause, ~=Console)");
 
+#ifdef RONIN_INSPECTABLE
+    inspector_start(&demo.console);
+    double tick_ms = 1000.0 / SDL_GetPerformanceFrequency();
+#endif
     int exit_status = 0;
     while (roninIsWindowOpen(engine))
     {
+#ifdef RONIN_INSPECTABLE
+        uint64_t frame_start = SDL_GetPerformanceCounter();
+        GameState old_mode = demo.mode;
+        inspector_poll(&demo.console, &demo.commands, &demo.frustum_culling);
+        if (old_mode != demo.mode)
+            set_demo_mode(&demo, demo.mode);
+#endif
         roninBeginFrame(engine);
         process_demo_input(&demo);
         if (!roninIsWindowOpen(engine))
             break;
 
+#ifdef RONIN_INSPECTABLE
+        uint64_t update_start = SDL_GetPerformanceCounter();
+#endif
         update_demo(&demo, roninGetFrameDeltaTime(engine));
+#ifdef RONIN_INSPECTABLE
+        uint64_t update_ticks = SDL_GetPerformanceCounter() - update_start;
+#endif
         int previous_resolution = demo.resolution_index;
         render_demo(&demo);
+#ifdef RONIN_INSPECTABLE
+        uint64_t present_start = SDL_GetPerformanceCounter();
+#endif
         if (!roninPresentFrame(engine))
         {
             exit_status = 1;
             break;
         }
+#ifdef RONIN_INSPECTABLE
+        uint64_t present_ticks = SDL_GetPerformanceCounter() - present_start;
+#endif
         apply_menu_resolution(&demo, previous_resolution);
+#ifdef RONIN_INSPECTABLE
+        inspector_frame((SDL_GetPerformanceCounter() - frame_start) * tick_ms,
+                        update_ticks * tick_ms, demo.scene_render_ticks * tick_ms,
+                        present_ticks * tick_ms);
+#endif
     }
 
     LOG_INFO("Shutting down...");
+#ifdef RONIN_INSPECTABLE
+    inspector_stop(&demo.console);
+#endif
     free(demo.commands.current_map_path);
+    free(demo.commands.current_level_path);
     roninDestroyEngine(engine);
     LOG_INFO("Goodbye!");
     return exit_status;

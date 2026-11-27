@@ -2,6 +2,13 @@
 #include <stdarg.h>
 #include <string.h>
 
+static void (*log_sink)(LogLevel level, const char *message);
+
+void log_set_sink(void (*sink)(LogLevel level, const char *message))
+{
+    log_sink = sink;
+}
+
 static const char *get_basename(const char *path)
 {
     const char *base = strrchr(path, '/');
@@ -44,6 +51,15 @@ void log_output(LogLevel level, const char *file, int line, const char *fmt, ...
 
     va_list args;
     va_start(args, fmt);
+    if (log_sink)
+    {
+        char message[512];
+        va_list copy;
+        va_copy(copy, args);
+        vsnprintf(message, sizeof(message), fmt, copy);
+        va_end(copy);
+        log_sink(level, message);
+    }
     vfprintf(stderr, fmt, args);
     va_end(args);
 
