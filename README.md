@@ -1,12 +1,12 @@
 # Ronin
 
-A small 3D game engine written in C23 that renders everything on the CPU.
+A small 3D game engine written in C23 with a CPU-based renderer.
 
-No OpenGL, no Vulkan, no editor. Just C, a framebuffer and a simple API. SDL2 takes care of window creation, input and displaying the framebuffer.
+No OpenGL or Vulkan rendering backend, no editor. Just C, a framebuffer and a simple API. SDL2 takes care of window creation, input and displaying the framebuffer.
 
-| Spinning teapot | Multithreaded rendering |
-|---|---|
-| ![](docs/demo_teapot.gif) | ![](docs/demo_multithred.gif) |
+**Latest addition: dynamic lighting.**
+
+![Lighting demo](docs/demo_lighting.gif)
 
 ## What's in it?
 
@@ -16,8 +16,9 @@ No OpenGL, no Vulkan, no editor. Just C, a framebuffer and a simple API. SDL2 ta
 - Scene management, procedural geometry and entity transformations.
 - Camera movement, collisions, gravity and ray casting.
 - Frustum culling, backface culling, chunking and early Z-rejection.
-- Unlit, Flat, Gouraud and Phong shading for textured and untextured geometry.
+- Unlit, Flat, Gouraud and Phong shading.
 - Colored ambient, directional, point and spot lighting with Blinn-Phong highlights.
+- Configurable rendering resolution independent of window size.
 - Fog, 2D drawing and text rendering.
 - A descriptive C API with no unnecessary abstractions.
 
@@ -61,19 +62,33 @@ int main(void)
 }
 ```
 
-Want to load an entire map instead?
+![Spinning cube](docs/demo_cube.gif)
+
+Want to add some lighting?
+
+```c
+roninSetShadingMode(engine, RONIN_SHADING_PHONG);
+
+RoninLightId light = roninCreatePointLight(engine, (Vec3){0, 3, 5});
+
+roninSetLightColor(engine, light, 0xFFFF8800);
+roninSetLightIntensity(engine, light, 2.0f);
+roninSetLightRange(engine, light, 10.0f);
+```
+
+Or load an entire map?
 
 ```c
 roninLoadWorldGeometryFromFile(engine, "assets/map.obj");
 ```
 
-Ronin loads the geometry, materials and textures, and builds the spatial structures used for rendering and world collisions. No custom asset conversion required.
+Ronin loads the geometry, materials and textures, and takes care of spatial partitioning and world collisions. No custom asset conversion required. Just export an OBJ from Blender and load it.
 
 The API is meant to be explored by reading [ronin.h](src/ronin.h) from top to bottom. Start there.
 
 ## Building
 
-You'll need a compiler with C23 support, SDL2, Make and pkg-config. The only other external library is `stb_image`, downloaded automatically during the build.
+You'll need GCC with C23 support, SDL2, Make and pkg-config. The only other external library is `stb_image`, downloaded automatically during the build.
 
 ```sh
 make                 # Build the demo
@@ -94,11 +109,13 @@ gcc -std=c23 -Isrc game.c libronin.a \
 - [minimal.c](examples/minimal.c) — a good place to start.
 - [demo.c](examples/demo.c) — a more complete example with FPS controls, map loading, collisions, projectiles, menus and a developer console.
 
-Press `~` in the demo to open the console. Type `help` to see what's available.
+Press `~` in the demo to open the console. You can load maps, place lights, switch shading modes, change the resolution and mess around with rendering settings without restarting the application.
+
+Type `help` to see what's available.
 
 ## Status
 
-Still a work in progress. There's plenty of room for improvement, both in terms of features and performance.
+Still a work in progress. There's plenty left to do, both in terms of features and performance.
 
 ## Credits
 
@@ -108,4 +125,5 @@ Still a work in progress. There's plenty of room for improvement, both in terms 
 ## License
 
 Ronin's source code is licensed under the [MIT License](LICENSE).
+
 Third-party assets and dependencies are subject to their respective licenses.
