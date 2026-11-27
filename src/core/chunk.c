@@ -226,11 +226,10 @@ int chunk_grid_build(ChunkGrid *grid, const OBJMesh *mesh, float cell_size)
         for (int f = 0; f < a->count; f++)
         {
             OBJFace face = mesh->faces[a->face_indices[f]];
-            ch->faces[f].a = remap[face.a];
-            ch->faces[f].b = remap[face.b];
-            ch->faces[f].c = remap[face.c];
-            ch->faces[f].color = face.color;
-            ch->faces[f].texture_id = face.texture_id;
+            face.a = remap[face.a];
+            face.b = remap[face.b];
+            face.c = remap[face.c];
+            ch->faces[f] = face;
         }
 
         // Compute AABB and bounding sphere from chunk vertices
