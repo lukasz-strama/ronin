@@ -29,6 +29,7 @@ typedef struct
     bool backface_cull;
     bool show_debug;
     bool debug_tiles;
+    bool debug_lights;
 } Console;
 
 void console_init(Console *con);

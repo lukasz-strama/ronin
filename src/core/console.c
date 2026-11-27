@@ -563,6 +563,7 @@ static void command_light_help(Console *con)
     console_log(con, " light list | info <id> | remove <id>");
     console_log(con, " light clear - remove added lights, sun/ambient off");
     console_log(con, " light reset - remove added lights, restore defaults");
+    console_log(con, " light debug <0|1> - overlay light sources");
 }
 
 static void command_light(Console *con, RoninEngine *engine, int count, char *const *args)
@@ -596,6 +597,19 @@ static void command_light(Console *con, RoninEngine *engine, int count, char *co
         bool reset = strcmp(operation, "reset") == 0;
         command_light_clear(engine, reset);
         console_log(con, "%s", reset ? "Default lighting restored" : "Added lights removed, sun and ambient off");
+        return;
+    }
+
+    if (strcmp(operation, "debug") == 0)
+    {
+        uint64_t enabled;
+        if (count == 2 && parse_decimal(args[1], 1, &enabled))
+        {
+            con->debug_lights = enabled != 0;
+            console_log(con, "Light overlay: %s", con->debug_lights ? "on" : "off");
+        }
+        else
+            console_log(con, "Usage: light debug <0|1>");
         return;
     }
 

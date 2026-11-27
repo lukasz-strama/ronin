@@ -373,6 +373,9 @@ void roninDrawBoundingBox(RoninEngine *engine, AABB bounds, uint32_t color);
 void roninDrawEntityBoundingBox(RoninEngine *engine, RoninEntityId entity, uint32_t color);
 // Overlays the last available worker tile assignments when multithreading is enabled.
 void roninDrawWorkerTiles(RoninEngine *engine);
+// Overlays light positions, directions, ranges and outer cones. Disabled lights
+// are gray. Call after RenderScene. The overlay leaves lighting and depth intact.
+void roninDrawLightSources(RoninEngine *engine);
 
 // Release your resources
 // Destroying an entity leaves its model and texture available for reuse.

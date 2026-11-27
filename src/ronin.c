@@ -2191,6 +2191,94 @@ void roninDrawWorkerTiles(RoninEngine *engine)
         render_draw_tile_debug();
 }
 
+static void draw_light_line(Mat4 vp, Vec3 start, Vec3 end, uint32_t color)
+{
+    if (finite_vector(start) && finite_vector(end))
+        render_draw_3d_line(start, end, vp, color);
+}
+
+static void draw_light_ring(Mat4 vp, Vec3 center, Vec3 axis_a, Vec3 axis_b, uint32_t color)
+{
+    const int segments = 24;
+    Vec3 first = vec3_add(center, axis_a);
+    Vec3 previous = first;
+    for (int i = 1; i < segments; i++)
+    {
+        float angle = (2.0f * PI / segments) * i;
+        Vec3 point = vec3_add(center, vec3_add(vec3_mul(axis_a, cosf(angle)),
+                                              vec3_mul(axis_b, sinf(angle))));
+        draw_light_line(vp, previous, point, color);
+        previous = point;
+    }
+    draw_light_line(vp, previous, first, color);
+}
+
+void roninDrawLightSources(RoninEngine *engine)
+{
+    if (!engine->has_rendered_frame)
+        return;
+
+    Mat4 vp = roninGetViewProjectionMatrix(engine);
+    Vec3 camera = roninGetCameraPosition(engine);
+    Vec3 right = roninGetCameraRightDirection(engine);
+    Vec3 origin = vec3_add(vec3_add(camera, vec3_mul(roninGetCameraForwardDirection(engine), 5.0f)),
+                           vec3_mul(roninGetCameraUpDirection(engine), 0.75f));
+    int directional_count = 0;
+
+    for (int i = 0; i < RENDER_MAX_LIGHTS; i++)
+    {
+        const RenderLight *light = &engine->lighting.lights[i];
+        if (!light->id)
+            continue;
+        uint32_t rgb = light->color & 0xFFFFFFu;
+        uint32_t color = light->enabled && rgb ? 0xFF000000u | rgb : 0xFF888888u;
+        Vec3 direction = light->direction;
+        Vec3 side = vec3_normalize(vec3_cross(direction, fabsf(direction.y) < 0.9f ?
+                                              (Vec3){0, 1, 0} : (Vec3){1, 0, 0}));
+
+        if (light->type == RENDER_LIGHT_DIRECTIONAL)
+        {
+            Vec3 start = vec3_add(origin, vec3_mul(right, 0.6f + 0.65f * directional_count++));
+            Vec3 end = vec3_add(start, vec3_mul(direction, 1.5f));
+            Vec3 base = vec3_sub(end, vec3_mul(direction, 0.3f));
+            Vec3 wing = vec3_mul(side, 0.15f);
+            draw_light_line(vp, start, end, color);
+            draw_light_line(vp, end, vec3_add(base, wing), color);
+            draw_light_line(vp, end, vec3_sub(base, wing), color);
+            continue;
+        }
+
+        Vec3 position = light->position;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            Vec3 offset = {axis == 0 ? 0.15f : 0, axis == 1 ? 0.15f : 0, axis == 2 ? 0.15f : 0};
+            draw_light_line(vp, vec3_sub(position, offset), vec3_add(position, offset), color);
+        }
+
+        float range = light->range;
+        if (light->type == RENDER_LIGHT_POINT)
+        {
+            Vec3 x = {range, 0, 0}, y = {0, range, 0}, z = {0, 0, range};
+            draw_light_ring(vp, position, x, y, color);
+            draw_light_ring(vp, position, x, z, color);
+            draw_light_ring(vp, position, y, z, color);
+        }
+        else
+        {
+            float radius = range * sinf(light->outer_angle);
+            Vec3 center = vec3_add(position, vec3_mul(direction, range * cosf(light->outer_angle)));
+            Vec3 x = vec3_mul(side, radius);
+            Vec3 y = vec3_mul(vec3_cross(direction, side), radius);
+            draw_light_line(vp, position, vec3_add(position, vec3_mul(direction, range)), color);
+            draw_light_ring(vp, center, x, y, color);
+            draw_light_line(vp, position, vec3_add(center, x), color);
+            draw_light_line(vp, position, vec3_sub(center, x), color);
+            draw_light_line(vp, position, vec3_add(center, y), color);
+            draw_light_line(vp, position, vec3_sub(center, y), color);
+        }
+    }
+}
+
 void roninDrawFramesPerSecond(RoninEngine *engine)
 {
     if (!engine->has_rendered_frame)

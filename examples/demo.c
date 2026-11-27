@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "ronin.h"
 #include "core/log.h"
@@ -214,15 +215,19 @@ static void draw_list_dropdown(RoninEngine *engine, int x, int *y, int w,
                  buf, hover ? 0xFF00FF00 : 0xFF88CC88);
 }
 
-static void draw_list_slider(RoninEngine *engine, int x, int *y, int w,
+static bool draw_list_slider(RoninEngine *engine, int x, int *y, int w,
                              const char *label, float *value,
-                             float vmin, float vmax,
+                             float vmin, float vmax, int precision,
                              int mx, int my, bool mouse_down)
 {
     int iy = *y;
     *y += LIST_SLIDER_H;
     if (!value)
-        return;
+    {
+        text_clipped(engine, x + 8, iy + 2, label, 0xFF888888);
+        text_clipped(engine, x + 8, iy + 14, "Select an entity", 0xFF888888);
+        return false;
+    }
 
     bool vis = (iy + LIST_SLIDER_H > g_clip_top && iy < g_clip_bottom);
     bool hover = vis && (mx >= x && mx < x + w && my >= iy && my < iy + LIST_SLIDER_H);
@@ -233,7 +238,7 @@ static void draw_list_slider(RoninEngine *engine, int x, int *y, int w,
     text_clipped(engine, x + 8, iy + 2, label, tc);
 
     char vbuf[16];
-    snprintf(vbuf, sizeof(vbuf), "%.0f", *value);
+    snprintf(vbuf, sizeof(vbuf), "%.*f", precision, *value);
     int vw = measure_text_width(engine, vbuf);
     text_clipped(engine, x + w - vw - 8, iy + 2, vbuf, tc);
 
@@ -243,20 +248,21 @@ static void draw_list_slider(RoninEngine *engine, int x, int *y, int w,
     int bar_w = w - 16;
     int bar_h = 12;
 
-    if (mouse_down && vis && mx >= bar_x && mx < bar_x + bar_w &&
-        my >= iy && my < iy + LIST_SLIDER_H)
+    bool adjusting = mouse_down && vis && mx >= bar_x && mx < bar_x + bar_w &&
+                     my >= iy && my < iy + LIST_SLIDER_H;
+    if (adjusting)
     {
-        float t = (float)(mx - bar_x) / (float)bar_w;
-        if (t < 0)
-            t = 0;
-        if (t > 1)
-            t = 1;
+        float t = (float)(mx - bar_x) / (float)(bar_w - 1);
         *value = vmin + t * (vmax - vmin);
     }
 
     blit_clipped(engine, bar_x, bar_y + bar_h / 2 - 2, bar_w, 4, 0xFF333333);
 
     float norm = (*value - vmin) / (vmax - vmin);
+    if (norm < 0.0f)
+        norm = 0.0f;
+    if (norm > 1.0f)
+        norm = 1.0f;
     int fill_w = (int)(norm * bar_w);
     blit_clipped(engine, bar_x, bar_y + bar_h / 2 - 2, fill_w, 4, 0xFF44AA44);
 
@@ -268,6 +274,56 @@ static void draw_list_slider(RoninEngine *engine, int x, int *y, int w,
     if (hx > bar_x + bar_w - hw)
         hx = bar_x + bar_w - hw;
     blit_clipped(engine, hx, bar_y + 1, hw, bar_h - 2, hover ? 0xFFFFFFFF : 0xFFBBBBBB);
+    return adjusting;
+}
+
+static void draw_lighting_settings(DemoState *demo, int x, int *y, int width,
+                                   int mx, int my, bool clicked, bool mouse_down)
+{
+    RoninEngine *engine = demo->engine;
+    bool inside = my >= g_clip_top && my < g_clip_bottom;
+    draw_list_header(engine, x, y, width, "LIGHTING");
+
+    static const char *shading_labels[] = {"Unlit", "Flat", "Gouraud", "Phong"};
+    RoninShadingMode current = roninGetShadingMode(engine);
+    int mode = (int)current;
+    draw_list_dropdown(engine, x, y, width, "Shading", &mode, shading_labels, 4,
+                       mx, my, clicked && inside);
+    if (mode != (int)current)
+        roninSetShadingMode(engine, (RoninShadingMode)mode);
+
+    float ambient = roninGetAmbientLightIntensity(engine);
+    if (draw_list_slider(engine, x, y, width, "Ambient Intensity", &ambient,
+                         0.0f, 1.0f, 2, mx, my, mouse_down && inside))
+        roninSetAmbientLightIntensity(engine, ambient);
+
+    RoninEntityId target = demo->commands.selected_entity;
+    const char *label = "Specular (selected)";
+    if (!roninIsEntityValid(engine, target))
+    {
+        target = RONIN_INVALID_ENTITY_ID;
+        label = "Specular Strength";
+        for (int i = 0; i < demo->commands.entity_slot_count; i++)
+        {
+            const DemoEntity *entity = &demo->commands.entities[i];
+            if (entity->level_type && strcmp(entity->level_type, "teapot") == 0 &&
+                roninIsEntityValid(engine, entity->id))
+            {
+                target = entity->id;
+                label = "Specular (teapot)";
+                break;
+            }
+        }
+    }
+
+    float specular = 0.0f;
+    roninGetEntitySpecularStrength(engine, target, &specular);
+    if (draw_list_slider(engine, x, y, width, label, target ? &specular : NULL,
+                         0.0f, 1.0f, 2, mx, my, mouse_down && inside))
+        roninSetEntitySpecularStrength(engine, target, specular);
+
+    draw_list_toggle(engine, x, y, width, "Show Light Sources", &demo->console.debug_lights,
+                     mx, my, clicked && inside);
 }
 
 static MenuAction draw_pause_menu(DemoState *demo, int mx, int my, bool clicked,
@@ -353,7 +409,10 @@ static MenuAction draw_pause_menu(DemoState *demo, int mx, int my, bool clicked,
         int sb_h = list_h;
 
         // Calculate total content height
-        int content_h = LIST_HEADER_H + LIST_TOGGLE_H * 3 + LIST_SLIDER_H + LIST_GAP + LIST_HEADER_H + LIST_TOGGLE_H * 2 + LIST_DROPDOWN_H + LIST_GAP + LIST_HEADER_H + LIST_TOGGLE_H * 4;
+        int content_h = LIST_HEADER_H + 3 * LIST_TOGGLE_H + LIST_SLIDER_H + LIST_GAP
+                      + LIST_HEADER_H + 2 * LIST_TOGGLE_H + LIST_DROPDOWN_H + LIST_GAP
+                      + LIST_HEADER_H + LIST_DROPDOWN_H + 2 * LIST_SLIDER_H + LIST_TOGGLE_H + LIST_GAP
+                      + LIST_HEADER_H + 4 * LIST_TOGGLE_H;
 
         float max_scroll = (float)(content_h - list_h);
         if (max_scroll < 0)
@@ -381,7 +440,7 @@ static MenuAction draw_pause_menu(DemoState *demo, int mx, int my, bool clicked,
         draw_list_toggle(engine, list_x, &iy, list_w, "Backface Culling", data->backface_cull, mx, my, clicked);
         draw_list_toggle(engine, list_x, &iy, list_w, "Wireframe", data->wireframe, mx, my, clicked);
         if (data->fog_end)
-            draw_list_slider(engine, list_x, &iy, list_w, "Fog Distance", data->fog_end, 50.0f, 1000.0f, mx, my, mouse_down);
+            draw_list_slider(engine, list_x, &iy, list_w, "Fog Distance", data->fog_end, 50.0f, 1000.0f, 0, mx, my, mouse_down);
         iy += LIST_GAP;
 
         // --- VIDEO ---
@@ -393,6 +452,9 @@ static MenuAction draw_pause_menu(DemoState *demo, int mx, int my, bool clicked,
             draw_list_dropdown(engine, list_x, &iy, list_w, "Resolution",
                                data->resolution_index, res_labels, 3, mx, my, clicked);
         }
+        iy += LIST_GAP;
+
+        draw_lighting_settings(demo, list_x, &iy, list_w, mx, my, clicked, mouse_down);
         iy += LIST_GAP;
 
         // --- DEBUG ---
@@ -848,6 +910,8 @@ static void draw_debug_overlays(const DemoState *demo)
     RoninEngine *engine = demo->engine;
     if (demo->console.debug_tiles)
         roninDrawWorkerTiles(engine);
+    if (demo->console.debug_lights)
+        roninDrawLightSources(engine);
 
     if (demo->debug_aabb)
     {
