@@ -23,8 +23,8 @@ typedef uint64_t RoninEntityId;
 typedef struct
 {
     const char *windowTitle;
-    int windowWidth, windowHeight;
-    int renderWidth, renderHeight;
+    int windowWidth, windowHeight; // Initial window size in SDL window coordinates.
+    int renderWidth, renderHeight; // Internal framebuffer size in pixels.
     bool verticalSyncEnabled;
     int workerThreadCount; // Zero selects the available CPU count, capped by the pool.
 } RoninEngineConfiguration;
@@ -33,6 +33,7 @@ typedef struct
 // NULL selects defaults. Creation returns NULL and logs the cause on failure.
 RoninEngineConfiguration roninGetDefaultEngineConfiguration(void);
 RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration);
+// Either output may be NULL.
 void roninGetWindowSize(const RoninEngine *engine, int *width, int *height);
 bool roninIsWindowFocused(const RoninEngine *engine);
 
@@ -100,7 +101,8 @@ float roninGetCameraFlySpeed(const RoninEngine *engine);
 bool roninIsWindowOpen(const RoninEngine *engine);
 // Call once per loop before polling.
 void roninBeginFrame(RoninEngine *engine);
-// Drain SDL events and update input and close state.
+// Drain SDL events and update input. Check IsWindowOpen again after polling since
+// a quit or window-close event can end the loop.
 void roninPollInputEvents(RoninEngine *engine);
 // Wall-clock seconds since the previous BeginFrame, including presentation and time
 // spent paused. The first call to BeginFrame reports zero delta time.
@@ -215,14 +217,16 @@ bool roninIsCameraGrounded(const RoninEngine *engine);
 bool roninGetEntityBounds(const RoninEngine *engine, RoninEntityId entity, AABB *bounds);
 bool roninSetEntityPickable(RoninEngine *engine, RoninEntityId entity, bool pickable);
 bool roninIsEntityPickable(const RoninEngine *engine, RoninEntityId entity);
+// Uses the same framebuffer pixel as GetRenderCenter and DrawCrosshair.
+Ray roninGetCameraCenterRay(RoninEngine *engine);
 // Screen coordinates are framebuffer pixels from the top-left. Ray casts test pickable
 // entity bounds. Distance, if supplied, is in world units and written only on a hit.
-Ray roninGetCameraCenterRay(RoninEngine *engine);
 Ray roninGetScreenRay(RoninEngine *engine, int x, int y);
 RoninEntityId roninCastRay(const RoninEngine *engine, Ray ray, float *distance);
 
 // Configure your renderer
-// Render resolution is independent of window size. Only change it between rendered frames.
+// The framebuffer is scaled to the window. The render resolution must be at least
+// 80 by 60 pixels and within the SDL renderer's limits. Change it between rendered frames.
 // Failed changes retain the previous buffers and projection. Width and height outputs are optional.
 bool roninSetRenderResolution(RoninEngine *engine, int width, int height);
 void roninGetRenderResolution(const RoninEngine *engine, int *width, int *height);
@@ -259,9 +263,10 @@ int roninGetWorkerThreadCount(const RoninEngine *engine);
 // Inspect and debug
 // Statistics describe the most recent RenderScene.
 RenderStats roninGetRenderingStatistics(const RoninEngine *engine);
-// Draw the smoothed frame rate in the upper-left corner after RenderScene.
+// Draw these overlays after RenderScene and before PresentFrame.
+// The smoothed frame rate appears in the upper-left corner.
 void roninDrawFramesPerSecond(RoninEngine *engine);
-// Draw statistics in the upper-right corner. Supply the entity total for the display,
+// Draw statistics in the upper-right corner. Supply a nonnegative entity total,
 // typically roninGetEntityCount(engine).
 void roninDrawRenderingStatistics(RoninEngine *engine, int totalEntities);
 // Projects to top-left framebuffer pixels, which may fall outside the viewport.
@@ -277,6 +282,7 @@ void roninDrawEntityBoundingBox(RoninEngine *engine, RoninEntityId entity, uint3
 void roninDrawWorkerTiles(RoninEngine *engine);
 
 // Release your resources
+// Destroying an entity leaves its model and texture available for reuse.
 bool roninDestroyEntity(RoninEngine *engine, RoninEntityId entity);
 // Successful unload and engine destruction invalidate resource handles.
 // Model and texture unload return false for NULL, foreign handles, or resources used by active entities.
