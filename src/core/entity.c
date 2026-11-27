@@ -36,6 +36,8 @@ static int scene_allocate_entity(Scene *scene)
     if (index == scene->count)
         scene->count++;
     scene->entities[index].id = ++s_last_entity_id;
+    scene->entities[index].overrides_specular = false;
+    scene->entities[index].overrides_shininess = false;
     return index;
 }
 
@@ -152,6 +154,18 @@ static void entity_bounding_sphere(const Entity *ent, Vec3 *center_out, float *r
     *radius_out = local_radius * ent->scale;
 }
 
+static RenderMaterial entity_material(const Entity *ent, RenderMaterial material)
+{
+    if (ent->overrides_specular)
+    {
+        float strength = ent->specular_strength;
+        material.specular = (Vec3){strength, strength, strength};
+    }
+    if (ent->overrides_shininess)
+        material.shininess = ent->shininess;
+    return material;
+}
+
 // Render a Mesh entity with flat shading (cubes, etc.)
 static void render_mesh_flat(const Entity *ent, Mat4 model, Mat4 vp,
                              Vec3 cam_pos, Vec3 light_dir,
@@ -160,6 +174,8 @@ static void render_mesh_flat(const Entity *ent, Mat4 model, Mat4 vp,
 {
     Mesh *m = ent->mesh;
     Mat4 mvp = mat4_mul(vp, model);
+
+    RenderMaterial material = entity_material(ent, (RenderMaterial){.shininess = RENDER_DEFAULT_SHININESS});
 
     for (int i = 0; i < m->face_count; i++)
     {
@@ -197,7 +213,7 @@ static void render_mesh_flat(const Entity *ent, Mat4 model, Mat4 vp,
             {.position = t2, .u = 0, .v = 0, .world = wv2, .normal = normal},
         }};
         int drawn = render_submit_polygon(&poly, face.color, NULL,
-                                          normal, light_dir, 0.2f, clip_trivial);
+                                          normal, light_dir, 0.2f, material, clip_trivial);
         if (tri_drawn)
             *tri_drawn += drawn;
     }
@@ -210,6 +226,8 @@ static void render_mesh_textured(const Entity *ent, Mat4 model, Mat4 vp,
                                  int *clip_trivial)
 {
     Mesh *m = ent->mesh;
+
+    RenderMaterial material = entity_material(ent, (RenderMaterial){.shininess = RENDER_DEFAULT_SHININESS});
 
     for (int i = 0; i < m->face_count; i++)
     {
@@ -257,7 +275,7 @@ static void render_mesh_textured(const Entity *ent, Mat4 model, Mat4 vp,
             {.position = t2, .u = u2, .v = vt2, .world = wv2, .normal = normal},
         }};
         int drawn = render_submit_polygon(&poly, face.color, ent->texture,
-                                          normal, light_dir, 0.3f, clip_trivial);
+                                          normal, light_dir, 0.3f, material, clip_trivial);
         if (tri_drawn)
             *tri_drawn += drawn;
     }
@@ -336,7 +354,8 @@ static void render_obj_flat(const Entity *ent, Mat4 model, Mat4 vp,
             }
         }
         int drawn = render_submit_polygon(&poly, face.color, tex,
-                                          normal, light_dir, 0.15f, clip_trivial);
+                                          normal, light_dir, 0.15f, entity_material(ent, face.material),
+                                          clip_trivial);
         if (tri_drawn)
             *tri_drawn += drawn;
     }

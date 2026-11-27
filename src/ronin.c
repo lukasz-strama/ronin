@@ -1557,6 +1557,50 @@ RoninShadingMode roninGetShadingMode(const RoninEngine *engine)
     return engine->shading_mode;
 }
 
+bool roninSetEntitySpecularStrength(RoninEngine *engine, RoninEntityId entity, float strength)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !isfinite(strength) || strength < 0.0f || strength > 1.0f)
+        return false;
+
+    Entity *target = &engine->scene.entities[index];
+    target->specular_strength = strength;
+    target->overrides_specular = true;
+    return true;
+}
+
+bool roninGetEntitySpecularStrength(const RoninEngine *engine, RoninEntityId entity, float *strength)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !strength || !engine->scene.entities[index].overrides_specular)
+        return false;
+
+    *strength = engine->scene.entities[index].specular_strength;
+    return true;
+}
+
+bool roninSetEntityShininess(RoninEngine *engine, RoninEntityId entity, float shininess)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !isfinite(shininess) || shininess < 0.0f || shininess > RENDER_MAX_SHININESS)
+        return false;
+
+    Entity *target = &engine->scene.entities[index];
+    target->shininess = shininess;
+    target->overrides_shininess = true;
+    return true;
+}
+
+bool roninGetEntityShininess(const RoninEngine *engine, RoninEntityId entity, float *shininess)
+{
+    int index = entity_index(&engine->scene, entity);
+    if (index < 0 || !shininess || !engine->scene.entities[index].overrides_shininess)
+        return false;
+
+    *shininess = engine->scene.entities[index].shininess;
+    return true;
+}
+
 bool roninSetLightDirection(RoninEngine *engine, Vec3 direction)
 {
     float length = vec3_length(direction);

@@ -96,7 +96,7 @@ bool render_uses_vertex_normals(void);
 // Clips and submits the triangles for a polygon initialized with three vertices.
 int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *texture,
                           Vec3 face_normal, Vec3 light_direction, float legacy_ambient,
-                          int *clip_trivial);
+                          RenderMaterial material, int *clip_trivial);
 
 void render_draw_aabb(AABB box, Mat4 vp, uint32_t color);
 void render_draw_3d_line(Vec3 start, Vec3 end, Mat4 vp, uint32_t color);

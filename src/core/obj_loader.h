@@ -2,7 +2,7 @@
 #define OBJ_LOADER_H
 
 #include "math/math.h"
-#include "graphics/texture.h"
+#include "graphics/render.h"
 #include <stdint.h>
 
 typedef struct
@@ -19,6 +19,7 @@ typedef struct
     uint32_t color;
     int texture_id; // Index into OBJMesh::textures, -1 = none
     unsigned long smoothing_group;
+    RenderMaterial material;
 } OBJFace;
 
 typedef struct
@@ -37,6 +38,7 @@ typedef struct
     char diffuse_path[256]; // map_Kd relative to OBJ dir
     uint32_t color;         // Kd fallback as 0xAARRGGBB
     int texture_id;         // Index into OBJMesh::textures after load, -1 = none
+    RenderMaterial lighting;
 } OBJMaterial;
 
 typedef struct

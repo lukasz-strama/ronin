@@ -122,19 +122,25 @@ static void obj_get_dir(const char *path, char *dir_buf, int buf_size)
         dir_buf[0] = '\0';
 }
 
-// Convert Kd RGB floats to 0xAARRGGBB
-static uint32_t kd_to_argb(float r, float g, float b)
+static bool mtl_read_rgb(const char *text, Vec3 *color)
 {
-    int ri = (int)(r * 255.0f);
-    int gi = (int)(g * 255.0f);
-    int bi = (int)(b * 255.0f);
-    if (ri > 255)
-        ri = 255;
-    if (gi > 255)
-        gi = 255;
-    if (bi > 255)
-        bi = 255;
-    return 0xFF000000 | (ri << 16) | (gi << 8) | bi;
+    Vec3 rgb;
+    if (sscanf(text, "%f %f %f", &rgb.x, &rgb.y, &rgb.z) != 3 ||
+        !isfinite(rgb.x) || !isfinite(rgb.y) || !isfinite(rgb.z))
+        return false;
+
+    *color = (Vec3){fminf(1.0f, fmaxf(0.0f, rgb.x)),
+                    fminf(1.0f, fmaxf(0.0f, rgb.y)),
+                    fminf(1.0f, fmaxf(0.0f, rgb.z))};
+    return true;
+}
+
+static uint32_t kd_to_argb(Vec3 color)
+{
+    uint32_t r = (uint32_t)(color.x * 255.0f);
+    uint32_t g = (uint32_t)(color.y * 255.0f);
+    uint32_t b = (uint32_t)(color.z * 255.0f);
+    return 0xFF000000 | (r << 16) | (g << 8) | b;
 }
 
 // Parse a .mtl file and populate materials in the mesh.
@@ -173,6 +179,7 @@ static int obj_load_mtl(OBJMesh *mesh, const char *mtl_path, const char *dir)
             if (mesh->material_count >= OBJ_MAX_MATERIALS)
             {
                 LOG_WARN("Max materials reached (%d)", OBJ_MAX_MATERIALS);
+                cur = NULL;
             }
             else
             {
@@ -180,6 +187,7 @@ static int obj_load_mtl(OBJMesh *mesh, const char *mtl_path, const char *dir)
                 memset(cur, 0, sizeof(OBJMaterial));
                 cur->texture_id = -1;
                 cur->color = 0xFFCCCCCC;
+                cur->lighting.shininess = RENDER_DEFAULT_SHININESS;
                 strncpy(cur->name, line + 7, OBJ_MTL_NAME_MAX - 1);
             }
         }
@@ -187,11 +195,19 @@ static int obj_load_mtl(OBJMesh *mesh, const char *mtl_path, const char *dir)
         {
             strncpy(cur->diffuse_path, line + 7, sizeof(cur->diffuse_path) - 1);
         }
-        else if (cur && strncmp(line, "Kd ", 3) == 0)
+        else if (cur && line[0] == 'K' && line[1] && (line[2] == ' ' || line[2] == '\t'))
         {
-            float r = 0, g = 0, b = 0;
-            sscanf(line + 3, "%f %f %f", &r, &g, &b);
-            cur->color = kd_to_argb(r, g, b);
+            Vec3 color;
+            if (line[1] == 'd' && mtl_read_rgb(line + 3, &color))
+                cur->color = kd_to_argb(color);
+            else if (line[1] == 's')
+                mtl_read_rgb(line + 3, &cur->lighting.specular);
+        }
+        else if (cur && (strncmp(line, "Ns ", 3) == 0 || strncmp(line, "Ns\t", 3) == 0))
+        {
+            float exponent;
+            if (sscanf(line + 3, "%f", &exponent) == 1 && isfinite(exponent))
+                cur->lighting.shininess = fminf(RENDER_MAX_SHININESS, fmaxf(0.0f, exponent));
         }
 
         line = eol ? eol + 1 : NULL;
@@ -560,10 +576,12 @@ int obj_load(OBJMesh *mesh, const char *path)
             // Determine face color and texture from current material
             uint32_t face_color = 0xFFCCCCCC;
             int face_tex_id = -1;
+            RenderMaterial face_material = {.shininess = RENDER_DEFAULT_SHININESS};
             if (current_material >= 0 && current_material < mesh->material_count)
             {
                 face_color = mesh->materials[current_material].color;
                 face_tex_id = mesh->materials[current_material].texture_id;
+                face_material = mesh->materials[current_material].lighting;
             }
 
             // Parse first vertex (pivot for fan triangulation)
@@ -624,7 +642,8 @@ int obj_load(OBJMesh *mesh, const char *path)
                     .c = idx_base + 2,
                     .color = face_color,
                     .texture_id = face_tex_id,
-                    .smoothing_group = smoothing_group};
+                    .smoothing_group = smoothing_group,
+                    .material = face_material};
             }
         }
 

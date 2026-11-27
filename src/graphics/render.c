@@ -587,13 +587,18 @@ static uint32_t shade_texel(const RenderCmd *cmd, float u, float v, float w)
     return apply_fog(0xFF000000 | (r << 16) | (g << 8) | b, w);
 }
 
+static bool material_is_glossy(RenderMaterial material)
+{
+    return material.specular.x > 0.0f || material.specular.y > 0.0f || material.specular.z > 0.0f;
+}
+
 static void evaluate_lighting(Vec3 position, Vec3 normal, RenderMaterial material,
                               Vec3 *diffuse, Vec3 *specular)
 {
     *diffuse = g_lighting.ambient;
     *specular = (Vec3){0};
 
-    bool glossy = material.specular.x > 0 || material.specular.y > 0 || material.specular.z > 0;
+    bool glossy = material_is_glossy(material);
     Vec3 view = {0};
     if (glossy)
     {
@@ -888,17 +893,17 @@ void render_fill_triangle_textured(
 
 int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *texture,
                           Vec3 face_normal, Vec3 light_direction, float legacy_ambient,
-                          int *clip_trivial)
+                          RenderMaterial material, int *clip_trivial)
 {
     ClipResult result = clip_classify(poly);
     if (result == CLIP_REJECT)
         return 0;
 
     bool vertex_normals = render_uses_vertex_normals();
-    bool lit_flat = g_shading == RENDER_SHADING_FLAT && !g_lighting.legacy;
+    bool lit_flat = g_shading == RENDER_SHADING_FLAT &&
+                    (!g_lighting.legacy || material_is_glossy(material));
     float intensity = 1.0f;
     Vec3 diffuse = {0}, specular = {0};
-    RenderMaterial material = {0};
 
     if (g_shading == RENDER_SHADING_GOURAUD)
     {
@@ -915,17 +920,23 @@ int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *text
     }
     else
     {
+        if (g_shading == RENDER_SHADING_FLAT && g_lighting.legacy)
+        {
+            float lambert = fmaxf(0.0f, vec3_dot(face_normal, light_direction));
+            intensity = legacy_ambient + lambert * (1.0f - legacy_ambient);
+        }
+
         if (lit_flat)
         {
             Vec3 center = vec3_add(vec3_add(vec3_mul(poly->vertices[0].world, 1.0f / 3.0f),
                                             vec3_mul(poly->vertices[1].world, 1.0f / 3.0f)),
                                    vec3_mul(poly->vertices[2].world, 1.0f / 3.0f));
             evaluate_lighting(center, face_normal, material, &diffuse, &specular);
-        }
-        else if (g_shading == RENDER_SHADING_FLAT)
-        {
-            float lambert = fmaxf(0.0f, vec3_dot(face_normal, light_direction));
-            intensity = legacy_ambient + lambert * (1.0f - legacy_ambient);
+            if (g_lighting.legacy)
+            {
+                float legacy_diffuse = fminf(1.0f, intensity);
+                diffuse = (Vec3){legacy_diffuse, legacy_diffuse, legacy_diffuse};
+            }
         }
 
         if (!texture)

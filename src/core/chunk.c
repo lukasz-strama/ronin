@@ -353,7 +353,7 @@ static void render_chunk_flat(const WorldChunk *ch, Mat4 vp,
             };
         }
         int drawn = render_submit_polygon(&poly, face.color, tex,
-                                          normal, light_dir, 0.15f, clip_trivial);
+                                          normal, light_dir, 0.15f, face.material, clip_trivial);
         if (tri_drawn)
             *tri_drawn += drawn;
     }

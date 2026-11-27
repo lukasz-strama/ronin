@@ -39,6 +39,10 @@ typedef struct
     float scale;
     Texture *texture;
     float uv_scale;
+    float specular_strength;
+    float shininess;
+    bool overrides_specular;
+    bool overrides_shininess;
     bool world_space_texture;
     bool active;
     bool pickable;

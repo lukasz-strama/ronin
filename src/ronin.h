@@ -239,6 +239,16 @@ typedef enum
 bool roninSetShadingMode(RoninEngine *engine, RoninShadingMode mode);
 RoninShadingMode roninGetShadingMode(const RoninEngine *engine);
 
+// OBJ materials use Kd when no diffuse texture is assigned, and Ks/Ns for gloss.
+// Procedural geometry and missing properties default to zero specular and shininess 32.
+// Entity setters override every face independently of the other property. Strength
+// is neutral RGB in [0, 1]. Shininess is a Blinn-Phong exponent in [0, 1000].
+// Getters return false when there is no entity override or the entity/output is invalid.
+bool roninSetEntitySpecularStrength(RoninEngine *engine, RoninEntityId entity, float strength);
+bool roninGetEntitySpecularStrength(const RoninEngine *engine, RoninEntityId entity, float *strength);
+bool roninSetEntityShininess(RoninEngine *engine, RoninEntityId entity, float shininess);
+bool roninGetEntityShininess(const RoninEngine *engine, RoninEntityId entity, float *shininess);
+
 // Configure your renderer
 // The framebuffer is scaled to the window. The render resolution must be at least
 // 80 by 60 pixels and within the SDL renderer's limits. Change it between rendered frames.
