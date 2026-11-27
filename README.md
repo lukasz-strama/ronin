@@ -102,3 +102,8 @@ Still a work in progress. There's plenty of room for improvement, both in terms 
 
 - Maps: [Sauerbraten Game Maps](https://github.com/Calinou/game-maps-obj).
 - Utah Teapot: [Original Dataset](https://graphics.cs.utah.edu/teapot/).
+
+## License
+
+Ronin's source code is licensed under the [MIT License](LICENSE).
+Third-party assets and dependencies are subject to their respective licenses.
