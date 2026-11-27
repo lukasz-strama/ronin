@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "graphics/texture.h"
+#include "graphics/clip.h"
 #include "math/math.h"
 
 #define DEFAULT_RENDER_WIDTH 640
@@ -41,6 +42,10 @@ void render_fill_triangle_textured(
     int x1, int y1, float z1, float u1, float v1, float w1,
     int x2, int y2, float z2, float u2, float v2, float w2,
     const Texture *tex, float light_intensity);
+
+// Clips and submits the triangles for a polygon initialized with three vertices.
+int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *texture,
+                          float intensity, int *clip_trivial);
 
 void render_draw_aabb(AABB box, Mat4 vp, uint32_t color);
 void render_draw_3d_line(Vec3 start, Vec3 end, Mat4 vp, uint32_t color);

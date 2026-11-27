@@ -345,85 +345,21 @@ static void render_chunk_flat(const WorldChunk *ch, Mat4 vp,
             intensity = 0;
         intensity = 0.15f + intensity * 0.85f;
 
-        bool has_texture = face.texture_id >= 0 && face.texture_id < texture_count && textures != NULL;
+        const Texture *tex = textures && face.texture_id >= 0 && face.texture_id < texture_count ?
+            &textures[face.texture_id] : NULL;
 
-        if (has_texture)
+        ClipPolygon poly = {.count = 3};
+        for (int k = 0; k < 3; k++)
         {
-            // Textured rendering with per-vertex UVs
-            const Texture *tex = &textures[face.texture_id];
-            float u0 = ch->vertices[idx[0]].u;
-            float v0 = ch->vertices[idx[0]].v;
-            float u1 = ch->vertices[idx[1]].u;
-            float v1 = ch->vertices[idx[1]].v;
-            float u2 = ch->vertices[idx[2]].u;
-            float v2 = ch->vertices[idx[2]].v;
-
-            ClipPolygon poly;
-            poly.count = 3;
-            poly.vertices[0] = (ClipVertex){cv[0], u0, v0, 0};
-            poly.vertices[1] = (ClipVertex){cv[1], u1, v1, 0};
-            poly.vertices[2] = (ClipVertex){cv[2], u2, v2, 0};
-
-            ClipResult cr = clip_classify(&poly);
-            if (cr == CLIP_REJECT)
-                continue;
-            if (cr == CLIP_NEEDED && clip_polygon_against_frustum(&poly) < 3)
-                continue;
-            if (cr == CLIP_ACCEPT && clip_trivial)
-                (*clip_trivial)++;
-
-            ProjectedVertex pv0 = render_project_vertex(poly.vertices[0].position);
-            for (int j = 1; j < poly.count - 1; j++)
-            {
-                ProjectedVertex pv1 = render_project_vertex(poly.vertices[j].position);
-                ProjectedVertex pv2 = render_project_vertex(poly.vertices[j + 1].position);
-
-                render_fill_triangle_textured(
-                    (int)pv0.screen.x, (int)pv0.screen.y, pv0.z,
-                    poly.vertices[0].u, poly.vertices[0].v, poly.vertices[0].position.w,
-                    (int)pv1.screen.x, (int)pv1.screen.y, pv1.z,
-                    poly.vertices[j].u, poly.vertices[j].v, poly.vertices[j].position.w,
-                    (int)pv2.screen.x, (int)pv2.screen.y, pv2.z,
-                    poly.vertices[j + 1].u, poly.vertices[j + 1].v, poly.vertices[j + 1].position.w,
-                    tex, intensity);
-                if (tri_drawn)
-                    (*tri_drawn)++;
-            }
+            const OBJVertex *vertex = &ch->vertices[idx[k]];
+            poly.vertices[k] = (ClipVertex){
+                .position = cv[k], .u = vertex->u, .v = vertex->v, .world = wv[k],
+                .normal = vec3_dot(vertex->normal, vertex->normal) > 0 ? vertex->normal : normal,
+            };
         }
-        else
-        {
-            // Flat shaded fallback
-            uint32_t shaded = render_shade_color(face.color, intensity);
-
-            ClipPolygon poly;
-            poly.count = 3;
-            poly.vertices[0] = (ClipVertex){cv[0], 0, 0, shaded};
-            poly.vertices[1] = (ClipVertex){cv[1], 0, 0, shaded};
-            poly.vertices[2] = (ClipVertex){cv[2], 0, 0, shaded};
-
-            ClipResult cr = clip_classify(&poly);
-            if (cr == CLIP_REJECT)
-                continue;
-            if (cr == CLIP_NEEDED && clip_polygon_against_frustum(&poly) < 3)
-                continue;
-            if (cr == CLIP_ACCEPT && clip_trivial)
-                (*clip_trivial)++;
-
-            ProjectedVertex pv0 = render_project_vertex(poly.vertices[0].position);
-            for (int j = 1; j < poly.count - 1; j++)
-            {
-                ProjectedVertex pv1 = render_project_vertex(poly.vertices[j].position);
-                ProjectedVertex pv2 = render_project_vertex(poly.vertices[j + 1].position);
-
-                render_fill_triangle_z(
-                    (int)pv0.screen.x, (int)pv0.screen.y, pv0.z, poly.vertices[0].position.w,
-                    (int)pv1.screen.x, (int)pv1.screen.y, pv1.z, poly.vertices[j].position.w,
-                    (int)pv2.screen.x, (int)pv2.screen.y, pv2.z, poly.vertices[j + 1].position.w,
-                    poly.vertices[0].color);
-                if (tri_drawn)
-                    (*tri_drawn)++;
-            }
-        }
+        int drawn = render_submit_polygon(&poly, face.color, tex, intensity, clip_trivial);
+        if (tri_drawn)
+            *tri_drawn += drawn;
     }
 }
 
@@ -476,9 +412,9 @@ static void render_chunk_wireframe(const WorldChunk *ch, Mat4 vp,
         uint32_t color = face.color;
         ClipPolygon poly;
         poly.count = 3;
-        poly.vertices[0] = (ClipVertex){cv[0], 0, 0, color};
-        poly.vertices[1] = (ClipVertex){cv[1], 0, 0, color};
-        poly.vertices[2] = (ClipVertex){cv[2], 0, 0, color};
+        poly.vertices[0] = (ClipVertex){.position = cv[0], .color = color};
+        poly.vertices[1] = (ClipVertex){.position = cv[1], .color = color};
+        poly.vertices[2] = (ClipVertex){.position = cv[2], .color = color};
 
         ClipResult cr = clip_classify(&poly);
         if (cr == CLIP_REJECT)

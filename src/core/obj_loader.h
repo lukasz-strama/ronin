@@ -18,6 +18,7 @@ typedef struct
     int a, b, c;
     uint32_t color;
     int texture_id; // Index into OBJMesh::textures, -1 = none
+    unsigned long smoothing_group;
 } OBJFace;
 
 typedef struct

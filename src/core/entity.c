@@ -191,40 +191,19 @@ static void render_mesh_flat(const Entity *ent, Mat4 model, Mat4 vp,
         if (intensity < 0)
             intensity = 0;
         intensity = 0.2f + intensity * 0.8f;
-        uint32_t shaded = render_shade_color(face.color, intensity);
 
         Vec4 t0 = mat4_mul_vec4(mvp, vec4_from_vec3(lv0, 1.0f));
         Vec4 t1 = mat4_mul_vec4(mvp, vec4_from_vec3(lv1, 1.0f));
         Vec4 t2 = mat4_mul_vec4(mvp, vec4_from_vec3(lv2, 1.0f));
 
-        ClipPolygon poly;
-        poly.count = 3;
-        poly.vertices[0] = (ClipVertex){t0, 0, 0, shaded};
-        poly.vertices[1] = (ClipVertex){t1, 0, 0, shaded};
-        poly.vertices[2] = (ClipVertex){t2, 0, 0, shaded};
-
-        ClipResult cr = clip_classify(&poly);
-        if (cr == CLIP_REJECT)
-            continue;
-        if (cr == CLIP_NEEDED && clip_polygon_against_frustum(&poly) < 3)
-            continue;
-        if (cr == CLIP_ACCEPT && clip_trivial)
-            (*clip_trivial)++;
-
-        ProjectedVertex pv0 = render_project_vertex(poly.vertices[0].position);
-        for (int j = 1; j < poly.count - 1; j++)
-        {
-            ProjectedVertex pv1 = render_project_vertex(poly.vertices[j].position);
-            ProjectedVertex pv2 = render_project_vertex(poly.vertices[j + 1].position);
-
-            render_fill_triangle_z(
-                (int)pv0.screen.x, (int)pv0.screen.y, pv0.z, poly.vertices[0].position.w,
-                (int)pv1.screen.x, (int)pv1.screen.y, pv1.z, poly.vertices[j].position.w,
-                (int)pv2.screen.x, (int)pv2.screen.y, pv2.z, poly.vertices[j + 1].position.w,
-                poly.vertices[0].color);
-            if (tri_drawn)
-                (*tri_drawn)++;
-        }
+        ClipPolygon poly = {.count = 3, .vertices = {
+            {.position = t0, .u = 0, .v = 0, .world = wv0, .normal = normal},
+            {.position = t1, .u = 0, .v = 0, .world = wv1, .normal = normal},
+            {.position = t2, .u = 0, .v = 0, .world = wv2, .normal = normal},
+        }};
+        int drawn = render_submit_polygon(&poly, face.color, NULL, intensity, clip_trivial);
+        if (tri_drawn)
+            *tri_drawn += drawn;
     }
 }
 
@@ -281,37 +260,14 @@ static void render_mesh_textured(const Entity *ent, Mat4 model, Mat4 vp,
         Vec4 t1 = mat4_mul_vec4(vp, vec4_from_vec3(wv1, 1.0f));
         Vec4 t2 = mat4_mul_vec4(vp, vec4_from_vec3(wv2, 1.0f));
 
-        ClipPolygon poly;
-        poly.count = 3;
-        poly.vertices[0] = (ClipVertex){t0, u0, vt0, 0};
-        poly.vertices[1] = (ClipVertex){t1, u1, vt1, 0};
-        poly.vertices[2] = (ClipVertex){t2, u2, vt2, 0};
-
-        ClipResult cr = clip_classify(&poly);
-        if (cr == CLIP_REJECT)
-            continue;
-        if (cr == CLIP_NEEDED && clip_polygon_against_frustum(&poly) < 3)
-            continue;
-        if (cr == CLIP_ACCEPT && clip_trivial)
-            (*clip_trivial)++;
-
-        ProjectedVertex pv0 = render_project_vertex(poly.vertices[0].position);
-        for (int j = 1; j < poly.count - 1; j++)
-        {
-            ProjectedVertex pv1 = render_project_vertex(poly.vertices[j].position);
-            ProjectedVertex pv2 = render_project_vertex(poly.vertices[j + 1].position);
-
-            render_fill_triangle_textured(
-                (int)pv0.screen.x, (int)pv0.screen.y, pv0.z,
-                poly.vertices[0].u, poly.vertices[0].v, poly.vertices[0].position.w,
-                (int)pv1.screen.x, (int)pv1.screen.y, pv1.z,
-                poly.vertices[j].u, poly.vertices[j].v, poly.vertices[j].position.w,
-                (int)pv2.screen.x, (int)pv2.screen.y, pv2.z,
-                poly.vertices[j + 1].u, poly.vertices[j + 1].v, poly.vertices[j + 1].position.w,
-                ent->texture, intensity);
-            if (tri_drawn)
-                (*tri_drawn)++;
-        }
+        ClipPolygon poly = {.count = 3, .vertices = {
+            {.position = t0, .u = u0, .v = vt0, .world = wv0, .normal = normal},
+            {.position = t1, .u = u1, .v = vt1, .world = wv1, .normal = normal},
+            {.position = t2, .u = u2, .v = vt2, .world = wv2, .normal = normal},
+        }};
+        int drawn = render_submit_polygon(&poly, face.color, ent->texture, intensity, clip_trivial);
+        if (tri_drawn)
+            *tri_drawn += drawn;
     }
 }
 
@@ -323,6 +279,10 @@ static void render_obj_flat(const Entity *ent, Mat4 model, Mat4 vp,
 {
     OBJMesh *m = ent->obj_mesh;
     Mat4 mvp = mat4_mul(vp, model);
+    // The inverse transpose of rotation times positive uniform scale points
+    // along the rotated normal. The scale cancels when the normal is normalized.
+    Mat4 rotation = mat4_mul(mat4_rotate_y(ent->rotation.y),
+                            mat4_mul(mat4_rotate_x(ent->rotation.x), mat4_rotate_z(ent->rotation.z)));
     uint32_t gen = ++s_transform_gen;
     TransformCache *cache = m->cache;
 
@@ -370,81 +330,20 @@ static void render_obj_flat(const Entity *ent, Mat4 model, Mat4 vp,
         if (!tex && m->textures && face.texture_id >= 0 && face.texture_id < m->texture_count)
             tex = &m->textures[face.texture_id];
 
-        if (tex)
+        float uv_scale = ent->texture ? ent->uv_scale : 1.0f;
+        ClipPolygon poly = {.count = 3};
+        for (int k = 0; k < 3; k++)
         {
-            float uv_scale = ent->texture ? ent->uv_scale : 1.0f;
-            float u0 = m->vertices[idx[0]].u * uv_scale;
-            float v0 = m->vertices[idx[0]].v * uv_scale;
-            float u1 = m->vertices[idx[1]].u * uv_scale;
-            float v1 = m->vertices[idx[1]].v * uv_scale;
-            float u2 = m->vertices[idx[2]].u * uv_scale;
-            float v2 = m->vertices[idx[2]].v * uv_scale;
-
-            ClipPolygon poly;
-            poly.count = 3;
-            poly.vertices[0] = (ClipVertex){cv[0], u0, v0, 0};
-            poly.vertices[1] = (ClipVertex){cv[1], u1, v1, 0};
-            poly.vertices[2] = (ClipVertex){cv[2], u2, v2, 0};
-
-            ClipResult cr = clip_classify(&poly);
-            if (cr == CLIP_REJECT)
-                continue;
-            if (cr == CLIP_NEEDED && clip_polygon_against_frustum(&poly) < 3)
-                continue;
-            if (cr == CLIP_ACCEPT && clip_trivial)
-                (*clip_trivial)++;
-
-            ProjectedVertex pv0 = render_project_vertex(poly.vertices[0].position);
-            for (int j = 1; j < poly.count - 1; j++)
-            {
-                ProjectedVertex pv1 = render_project_vertex(poly.vertices[j].position);
-                ProjectedVertex pv2 = render_project_vertex(poly.vertices[j + 1].position);
-
-                render_fill_triangle_textured(
-                    (int)pv0.screen.x, (int)pv0.screen.y, pv0.z,
-                    poly.vertices[0].u, poly.vertices[0].v, poly.vertices[0].position.w,
-                    (int)pv1.screen.x, (int)pv1.screen.y, pv1.z,
-                    poly.vertices[j].u, poly.vertices[j].v, poly.vertices[j].position.w,
-                    (int)pv2.screen.x, (int)pv2.screen.y, pv2.z,
-                    poly.vertices[j + 1].u, poly.vertices[j + 1].v, poly.vertices[j + 1].position.w,
-                    tex, intensity);
-                if (tri_drawn)
-                    (*tri_drawn)++;
-            }
+            const OBJVertex *vertex = &m->vertices[idx[k]];
+            Vec3 n = vec3_from_vec4(mat4_mul_vec4(rotation, vec4_from_vec3(vertex->normal, 0.0f)));
+            poly.vertices[k] = (ClipVertex){
+                .position = cv[k], .u = vertex->u * uv_scale, .v = vertex->v * uv_scale,
+                .world = wv[k], .normal = vec3_dot(n, n) > 0 ? n : normal,
+            };
         }
-        else
-        {
-            uint32_t shaded = render_shade_color(face.color, intensity);
-
-            ClipPolygon poly;
-            poly.count = 3;
-            poly.vertices[0] = (ClipVertex){cv[0], 0, 0, shaded};
-            poly.vertices[1] = (ClipVertex){cv[1], 0, 0, shaded};
-            poly.vertices[2] = (ClipVertex){cv[2], 0, 0, shaded};
-
-            ClipResult cr = clip_classify(&poly);
-            if (cr == CLIP_REJECT)
-                continue;
-            if (cr == CLIP_NEEDED && clip_polygon_against_frustum(&poly) < 3)
-                continue;
-            if (cr == CLIP_ACCEPT && clip_trivial)
-                (*clip_trivial)++;
-
-            ProjectedVertex pv0 = render_project_vertex(poly.vertices[0].position);
-            for (int j = 1; j < poly.count - 1; j++)
-            {
-                ProjectedVertex pv1 = render_project_vertex(poly.vertices[j].position);
-                ProjectedVertex pv2 = render_project_vertex(poly.vertices[j + 1].position);
-
-                render_fill_triangle_z(
-                    (int)pv0.screen.x, (int)pv0.screen.y, pv0.z, poly.vertices[0].position.w,
-                    (int)pv1.screen.x, (int)pv1.screen.y, pv1.z, poly.vertices[j].position.w,
-                    (int)pv2.screen.x, (int)pv2.screen.y, pv2.z, poly.vertices[j + 1].position.w,
-                    poly.vertices[0].color);
-                if (tri_drawn)
-                    (*tri_drawn)++;
-            }
-        }
+        int drawn = render_submit_polygon(&poly, face.color, tex, intensity, clip_trivial);
+        if (tri_drawn)
+            *tri_drawn += drawn;
     }
 }
 
@@ -616,9 +515,9 @@ void scene_render_wireframe(Scene *scene, Mat4 vp, Vec3 camera_pos,
 
             ClipPolygon poly;
             poly.count = 3;
-            poly.vertices[0] = (ClipVertex){cv[0], 0, 0, color};
-            poly.vertices[1] = (ClipVertex){cv[1], 0, 0, color};
-            poly.vertices[2] = (ClipVertex){cv[2], 0, 0, color};
+            poly.vertices[0] = (ClipVertex){.position = cv[0], .color = color};
+            poly.vertices[1] = (ClipVertex){.position = cv[1], .color = color};
+            poly.vertices[2] = (ClipVertex){.position = cv[2], .color = color};
 
             ClipResult cr = clip_classify(&poly);
             if (cr == CLIP_REJECT)

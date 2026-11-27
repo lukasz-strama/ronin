@@ -1,5 +1,10 @@
 #include "graphics/clip.h"
 
+static Vec3 lerp_vec3(Vec3 a, Vec3 b, float t)
+{
+    return vec3_add(a, vec3_mul(vec3_sub(b, a), t));
+}
+
 // Interpolate between two clip vertices
 static ClipVertex lerp_vertex(ClipVertex *a, ClipVertex *b, float t)
 {
@@ -28,6 +33,11 @@ static ClipVertex lerp_vertex(ClipVertex *a, ClipVertex *b, float t)
     uint8_t b_out = (uint8_t)(ba + t * (bb - ba));
 
     out.color = 0xFF000000 | (r << 16) | (g << 8) | b_out;
+
+    out.world = lerp_vec3(a->world, b->world, t);
+    out.normal = lerp_vec3(a->normal, b->normal, t);
+    out.diffuse = lerp_vec3(a->diffuse, b->diffuse, t);
+    out.specular = lerp_vec3(a->specular, b->specular, t);
 
     return out;
 }

@@ -704,6 +704,53 @@ void render_fill_triangle_textured(
         draw_textured(&cmd, 0, 0, RENDER_WIDTH, RENDER_HEIGHT);
 }
 
+int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *texture,
+                          float intensity, int *clip_trivial)
+{
+    ClipResult result = clip_classify(poly);
+    if (result == CLIP_REJECT)
+        return 0;
+
+    if (!texture)
+    {
+        color = render_shade_color(color, intensity);
+        for (int i = 0; i < 3; i++)
+            poly->vertices[i].color = color;
+    }
+
+    if (result == CLIP_NEEDED && clip_polygon_against_frustum(poly) < 3)
+        return 0;
+    if (result == CLIP_ACCEPT && clip_trivial)
+        (*clip_trivial)++;
+
+    const ClipVertex *a = &poly->vertices[0];
+    ProjectedVertex pa = render_project_vertex(a->position);
+    for (int i = 1; i < poly->count - 1; i++)
+    {
+        const ClipVertex *b = &poly->vertices[i];
+        const ClipVertex *c = &poly->vertices[i + 1];
+        ProjectedVertex pb = render_project_vertex(b->position);
+        ProjectedVertex pc = render_project_vertex(c->position);
+        if (texture)
+        {
+            render_fill_triangle_textured(
+                (int)pa.screen.x, (int)pa.screen.y, pa.z, a->u, a->v, a->position.w,
+                (int)pb.screen.x, (int)pb.screen.y, pb.z, b->u, b->v, b->position.w,
+                (int)pc.screen.x, (int)pc.screen.y, pc.z, c->u, c->v, c->position.w,
+                texture, intensity);
+        }
+        else
+        {
+            render_fill_triangle_z(
+                (int)pa.screen.x, (int)pa.screen.y, pa.z, a->position.w,
+                (int)pb.screen.x, (int)pb.screen.y, pb.z, b->position.w,
+                (int)pc.screen.x, (int)pc.screen.y, pc.z, c->position.w,
+                a->color);
+        }
+    }
+    return poly->count - 2;
+}
+
 ProjectedVertex render_project_vertex(Vec4 v)
 {
     ProjectedVertex pv;

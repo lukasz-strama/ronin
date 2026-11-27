@@ -11,6 +11,8 @@ typedef struct
     Vec4 position;
     float u, v;
     uint32_t color;
+    Vec3 world, normal;
+    Vec3 diffuse, specular;
 } ClipVertex;
 
 typedef struct

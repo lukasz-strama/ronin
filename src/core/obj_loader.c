@@ -261,6 +261,112 @@ static int obj_find_material(const OBJMesh *mesh, const char *name)
     return -1;
 }
 
+typedef struct
+{
+    unsigned long group;
+    int position;
+    int vertex;
+    double x, y, z; // Area-weighted face normal.
+} SmoothCorner;
+
+static int compare_smooth_corners(const void *a, const void *b)
+{
+    const SmoothCorner *left = a;
+    const SmoothCorner *right = b;
+    if (left->group != right->group)
+        return left->group < right->group ? -1 : 1;
+    if (left->position != right->position)
+        return left->position < right->position ? -1 : 1;
+    return (left->vertex > right->vertex) - (left->vertex < right->vertex);
+}
+
+static Vec3 obj_unit_normal(double x, double y, double z)
+{
+    double length = sqrt(x * x + y * y + z * z);
+    if (!isfinite(length) || length == 0.0)
+        return (Vec3){0};
+    return (Vec3){(float)(x / length), (float)(y / length), (float)(z / length)};
+}
+
+static bool obj_generate_missing_normals(OBJVertex *vertices, const OBJFace *faces, int count)
+{
+    size_t smooth_count = 0;
+    bool needs_smoothing = false;
+    for (int i = 0; i < count; i++)
+    {
+        if (!faces[i].smoothing_group)
+            continue;
+        smooth_count += 3;
+        needs_smoothing |= vec3_dot(vertices[faces[i].a].normal, vertices[faces[i].a].normal) == 0 ||
+                           vec3_dot(vertices[faces[i].b].normal, vertices[faces[i].b].normal) == 0 ||
+                           vec3_dot(vertices[faces[i].c].normal, vertices[faces[i].c].normal) == 0;
+    }
+
+    SmoothCorner *corners = NULL;
+    if (needs_smoothing)
+    {
+        if (smooth_count > SIZE_MAX / sizeof(*corners))
+            return false;
+        corners = malloc(smooth_count * sizeof(*corners));
+        if (!corners)
+            return false;
+    }
+
+    size_t next = 0;
+    for (int i = 0; i < count; i++)
+    {
+        const OBJFace *face = &faces[i];
+        Vec3 a = vertices[face->a].position;
+        Vec3 b = vertices[face->b].position;
+        Vec3 c = vertices[face->c].position;
+        double bx = (double)b.x - a.x, by = (double)b.y - a.y, bz = (double)b.z - a.z;
+        double cx = (double)c.x - a.x, cy = (double)c.y - a.y, cz = (double)c.z - a.z;
+        double x = by * cz - bz * cy, y = bz * cx - bx * cz, z = bx * cy - by * cx;
+        Vec3 flat = obj_unit_normal(x, y, z);
+
+        int indices[3] = {face->a, face->b, face->c};
+        for (int j = 0; j < 3; j++)
+        {
+            int index = indices[j];
+            OBJVertex *vertex = &vertices[index];
+            if (corners && face->smoothing_group)
+                corners[next++] = (SmoothCorner){face->smoothing_group, vertex->pos_index, index, x, y, z};
+            else if (vec3_dot(vertex->normal, vertex->normal) == 0)
+                vertex->normal = flat;
+        }
+    }
+
+    if (!corners)
+        return true;
+
+    qsort(corners, smooth_count, sizeof(*corners), compare_smooth_corners);
+    for (size_t first = 0; first < smooth_count;)
+    {
+        size_t end = first;
+        double x = 0, y = 0, z = 0;
+        do
+        {
+            x += corners[end].x;
+            y += corners[end].y;
+            z += corners[end].z;
+            end++;
+        } while (end < smooth_count && corners[end].group == corners[first].group &&
+                 corners[end].position == corners[first].position);
+
+        Vec3 smooth = obj_unit_normal(x, y, z);
+        for (size_t i = first; i < end; i++)
+        {
+            OBJVertex *vertex = &vertices[corners[i].vertex];
+            if (vec3_dot(vertex->normal, vertex->normal) == 0)
+                vertex->normal = vec3_dot(smooth, smooth) > 0 ? smooth :
+                    obj_unit_normal(corners[i].x, corners[i].y, corners[i].z);
+        }
+        first = end;
+    }
+    free(corners);
+    return true;
+}
+
 int obj_load(OBJMesh *mesh, const char *path)
 {
     memset(mesh, 0, sizeof(*mesh));
@@ -300,6 +406,7 @@ int obj_load(OBJMesh *mesh, const char *path)
 
     int out_vert_count = 0;
     int current_material = -1; // Active material index
+    unsigned long smoothing_group = 0;
 
     // First pass: load materials before parsing faces
     {
@@ -387,7 +494,10 @@ int obj_load(OBJMesh *mesh, const char *path)
         {
             // Vertex normal
             Vec3 n = {0};
-            sscanf(line + 3, "%f %f %f", &n.x, &n.y, &n.z);
+            if (sscanf(line + 3, "%f %f %f", &n.x, &n.y, &n.z) == 3)
+                n = obj_unit_normal(n.x, n.y, n.z);
+            else
+                n = (Vec3){0};
             if (vn_count >= vn_cap)
             {
                 Vec3 *grown = obj_grow(normals, &vn_cap, sizeof(*normals));
@@ -402,6 +512,24 @@ int obj_load(OBJMesh *mesh, const char *path)
             char mtl_name[OBJ_MTL_NAME_MAX];
             if (sscanf(line + 7, "%63s", mtl_name) == 1)
                 current_material = obj_find_material(mesh, mtl_name);
+        }
+        else if (line[0] == 's' && (line[1] == ' ' || line[1] == '\t'))
+        {
+            char group[64];
+            smoothing_group = 0;
+            if (sscanf(line + 2, "%63s", group) == 1)
+            {
+                if (strcmp(group, "on") == 0)
+                    smoothing_group = 1;
+                else if (group[0] >= '0' && group[0] <= '9')
+                {
+                    char *end;
+                    errno = 0;
+                    unsigned long value = strtoul(group, &end, 10);
+                    if (!errno && !*end)
+                        smoothing_group = value;
+                }
+            }
         }
         else if (line[0] == 'f' && line[1] == ' ')
         {
@@ -495,7 +623,8 @@ int obj_load(OBJMesh *mesh, const char *path)
                     .b = idx_base + 1,
                     .c = idx_base + 2,
                     .color = face_color,
-                    .texture_id = face_tex_id};
+                    .texture_id = face_tex_id,
+                    .smoothing_group = smoothing_group};
             }
         }
 
@@ -512,6 +641,12 @@ int obj_load(OBJMesh *mesh, const char *path)
             goto fail;
         }
         out_verts[i].position = positions[index];
+    }
+
+    if (!obj_generate_missing_normals(out_verts, out_faces, f_count))
+    {
+        LOG_ERROR("Failed to allocate OBJ smoothing data: %s", path);
+        goto fail;
     }
 
     if (v_count > 0)
