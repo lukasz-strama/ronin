@@ -84,6 +84,8 @@ static Vec3 light_color(uint32_t color, float intensity)
                            (float)(color & 255)}, intensity / 255.0f);
 }
 
+// Called by scene submission before dispatch. Workers only read this snapshot;
+// render_flush_commands waits for them before another frame can replace it.
 void render_prepare_lighting(RenderShadingMode mode, const RenderLighting *lighting, Vec3 camera)
 {
     g_shading = mode;
@@ -136,7 +138,6 @@ typedef struct
     const Texture *tex;
     float light;
     uint32_t color;
-    bool textured;
     RenderShadingMode shading;
     // Diffuse/specular for Gouraud, world position/normal for Phong, divided by clip W.
     Vec3 primary[3], secondary[3];
@@ -480,70 +481,15 @@ void render_fill_triangle_z(
     int x2, int y2, float z2, float w2,
     uint32_t color)
 {
+    RenderCmd cmd = {
+        .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2,
+        .z0 = z0, .z1 = z1, .z2 = z2, .w0 = w0, .w1 = w1, .w2 = w2,
+        .color = color,
+    };
     if (g_threaded && threadpool_is_active())
-    {
-        submit_command(&(RenderCmd){
-            .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2,
-            .z0 = z0, .z1 = z1, .z2 = z2, .w0 = w0, .w1 = w1, .w2 = w2,
-            .color = color});
-        return;
-    }
-
-    // Bounding box
-    int min_x = min3(x0, x1, x2);
-    int max_x = max3(x0, x1, x2);
-    int min_y = min3(y0, y1, y2);
-    int max_y = max3(y0, y1, y2);
-
-    // Clip to screen
-    if (min_x < 0)
-        min_x = 0;
-    if (min_y < 0)
-        min_y = 0;
-    if (max_x >= RENDER_WIDTH)
-        max_x = RENDER_WIDTH - 1;
-    if (max_y >= RENDER_HEIGHT)
-        max_y = RENDER_HEIGHT - 1;
-
-    float area = edge_func(x0, y0, x1, y1, x2, y2);
-    if (area == 0)
-        return;
-
-    float inv_w0 = 1.0f / w0;
-    float inv_w1 = 1.0f / w1;
-    float inv_w2 = 1.0f / w2;
-
-    for (int y = min_y; y <= max_y; y++)
-    {
-        for (int x = min_x; x <= max_x; x++)
-        {
-            float bary0 = edge_func(x1, y1, x2, y2, x, y);
-            float bary1 = edge_func(x2, y2, x0, y0, x, y);
-            float bary2 = edge_func(x0, y0, x1, y1, x, y);
-
-            if ((bary0 >= 0 && bary1 >= 0 && bary2 >= 0) ||
-                (bary0 <= 0 && bary1 <= 0 && bary2 <= 0))
-            {
-                bary0 /= area;
-                bary1 /= area;
-                bary2 /= area;
-
-                // Early Z-rejection
-                float z = bary0 * z0 + bary1 * z1 + bary2 * z2;
-                int idx = y * RENDER_WIDTH + x;
-                if (z >= g_zbuffer[idx])
-                    continue;
-
-                // Fog calculation
-                float interp_inv_w = bary0 * inv_w0 + bary1 * inv_w1 + bary2 * inv_w2;
-                float w = 1.0f / interp_inv_w;
-                uint32_t final_color = apply_fog(color, w);
-
-                g_zbuffer[idx] = z;
-                g_framebuffer[idx] = final_color;
-            }
-        }
-    }
+        submit_command(&cmd);
+    else
+        draw_command(&cmd, 0, 0, RENDER_WIDTH, RENDER_HEIGHT);
 }
 
 #ifdef USE_SIMD
@@ -680,7 +626,7 @@ static uint32_t apply_lighting(uint32_t base, Vec3 diffuse, Vec3 specular)
 static uint32_t shade_fragment(const RenderCmd *cmd, float u, float v, float w, Vec3 barycentric)
 {
     if (!cmd->shading)
-        return shade_texel(cmd, u, v, w);
+        return cmd->tex ? shade_texel(cmd, u, v, w) : apply_fog(cmd->color, w);
 
     uint32_t base = cmd->tex ? texture_sample(cmd->tex, u, v) : cmd->color;
     Vec3 diffuse;
@@ -704,9 +650,15 @@ static uint32_t shade_fragment(const RenderCmd *cmd, float u, float v, float w, 
     return apply_fog(apply_lighting(base, diffuse, specular), w);
 }
 
-static void draw_textured(const RenderCmd *cmd,
-                          int tx, int ty, int tw, int th)
+// Keep the scalar and SSE depth and UV operations rounded in the same order.
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static void draw_command(const RenderCmd *cmd, int tx, int ty, int tw, int th)
 {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
     int min_x = min3(cmd->x0, cmd->x1, cmd->x2);
     int max_x = max3(cmd->x0, cmd->x1, cmd->x2);
     int min_y = min3(cmd->y0, cmd->y1, cmd->y2);
@@ -759,13 +711,15 @@ static void draw_textured(const RenderCmd *cmd,
     __m128 v_inv_w2 = _mm_set1_ps(inv_w2);
 
     __m128 v_zeros = _mm_setzero_ps();
+    bool interpolate_lighting = cmd->shading == RENDER_SHADING_GOURAUD ||
+                                cmd->shading == RENDER_SHADING_PHONG;
 #endif
 
     for (int y = min_y; y <= max_y; y++)
     {
         int x = min_x;
 #ifdef USE_SIMD
-        if (g_simd_enabled && !cmd->shading)
+        if (g_simd_enabled)
         {
             // Full vectors stay inside the clipped span. The scalar loop handles its tail.
             for (; x <= max_x - 3; x += 4)
@@ -813,30 +767,38 @@ static void draw_textured(const RenderCmd *cmd,
                     _mm_add_ps(_mm_mul_ps(v_bary0, v_inv_w0), _mm_mul_ps(v_bary1, v_inv_w1)),
                     _mm_mul_ps(v_bary2, v_inv_w2));
 
-                __m128 v_interp_u = _mm_add_ps(
-                    _mm_add_ps(_mm_mul_ps(v_bary0, v_u0w), _mm_mul_ps(v_bary1, v_u1w)),
-                    _mm_mul_ps(v_bary2, v_u2w));
-
-                __m128 v_interp_v = _mm_add_ps(
-                    _mm_add_ps(_mm_mul_ps(v_bary0, v_v0w), _mm_mul_ps(v_bary1, v_v1w)),
-                    _mm_mul_ps(v_bary2, v_v2w));
-
-                __m128 v_u = _mm_div_ps(v_interp_u, v_interp_inv_w);
-                __m128 v_v = _mm_div_ps(v_interp_v, v_interp_inv_w);
                 __m128 v_w = _mm_div_ps(_mm_set1_ps(1.0f), v_interp_inv_w);
-
-                float zs[4], us[4], vs[4], ws[4];
+                float zs[4], ws[4], us[4] = {0}, vs[4] = {0};
                 _mm_storeu_ps(zs, v_z);
-                _mm_storeu_ps(us, v_u);
-                _mm_storeu_ps(vs, v_v);
                 _mm_storeu_ps(ws, v_w);
+
+                if (cmd->tex)
+                {
+                    __m128 v_interp_u = _mm_add_ps(
+                        _mm_add_ps(_mm_mul_ps(v_bary0, v_u0w), _mm_mul_ps(v_bary1, v_u1w)),
+                        _mm_mul_ps(v_bary2, v_u2w));
+                    __m128 v_interp_v = _mm_add_ps(
+                        _mm_add_ps(_mm_mul_ps(v_bary0, v_v0w), _mm_mul_ps(v_bary1, v_v1w)),
+                        _mm_mul_ps(v_bary2, v_v2w));
+                    _mm_storeu_ps(us, _mm_div_ps(v_interp_u, v_interp_inv_w));
+                    _mm_storeu_ps(vs, _mm_div_ps(v_interp_v, v_interp_inv_w));
+                }
+
+                float b0[4], b1[4], b2[4];
+                if (interpolate_lighting)
+                {
+                    _mm_storeu_ps(b0, v_bary0);
+                    _mm_storeu_ps(b1, v_bary1);
+                    _mm_storeu_ps(b2, v_bary2);
+                }
 
                 for (int i = 0; i < 4; i++)
                 {
                     if ((mask_bits >> i) & 1)
                     {
+                        Vec3 barycentric = interpolate_lighting ? (Vec3){b0[i], b1[i], b2[i]} : (Vec3){0};
                         g_zbuffer[idx + i] = zs[i];
-                        g_framebuffer[idx + i] = shade_texel(cmd, us[i], vs[i], ws[i]);
+                        g_framebuffer[idx + i] = shade_fragment(cmd, us[i], vs[i], ws[i], barycentric);
                     }
                 }
             }
@@ -857,14 +819,18 @@ static void draw_textured(const RenderCmd *cmd,
 
                 float z = bary0 * cmd->z0 + bary1 * cmd->z1 + bary2 * cmd->z2;
                 int idx = y * RENDER_WIDTH + x;
-                if (z >= g_zbuffer[idx])
+                if (!(z < g_zbuffer[idx]))
                     continue;
 
                 float interp_inv_w = bary0 * inv_w0 + bary1 * inv_w1 + bary2 * inv_w2;
-                float interp_u_over_w = bary0 * u0_over_w + bary1 * u1_over_w + bary2 * u2_over_w;
-                float interp_v_over_w = bary0 * v0_over_w + bary1 * v1_over_w + bary2 * v2_over_w;
-                float u = interp_u_over_w / interp_inv_w;
-                float v = interp_v_over_w / interp_inv_w;
+                float u = 0.0f, v = 0.0f;
+                if (cmd->tex)
+                {
+                    float interp_u_over_w = bary0 * u0_over_w + bary1 * u1_over_w + bary2 * u2_over_w;
+                    float interp_v_over_w = bary0 * v0_over_w + bary1 * v1_over_w + bary2 * v2_over_w;
+                    u = interp_u_over_w / interp_inv_w;
+                    v = interp_v_over_w / interp_inv_w;
+                }
 
                 float w = 1.0f / interp_inv_w;
                 g_zbuffer[idx] = z;
@@ -884,11 +850,11 @@ void render_fill_triangle_textured(
         .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2,
         .z0 = z0, .z1 = z1, .z2 = z2, .w0 = w0_clip, .w1 = w1_clip, .w2 = w2_clip,
         .u0 = u0, .v0 = v0, .u1 = u1, .v1 = v1, .u2 = u2, .v2 = v2,
-        .tex = tex, .light = light_intensity, .textured = true};
+        .tex = tex, .light = light_intensity};
     if (g_threaded && threadpool_is_active())
         submit_command(&cmd);
     else
-        draw_textured(&cmd, 0, 0, RENDER_WIDTH, RENDER_HEIGHT);
+        draw_command(&cmd, 0, 0, RENDER_WIDTH, RENDER_HEIGHT);
 }
 
 int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *texture,
@@ -996,7 +962,7 @@ int render_submit_polygon(ClipPolygon *poly, uint32_t color, const Texture *text
             if (g_threaded && threadpool_is_active())
                 submit_command(&cmd);
             else
-                draw_textured(&cmd, 0, 0, RENDER_WIDTH, RENDER_HEIGHT);
+                draw_command(&cmd, 0, 0, RENDER_WIDTH, RENDER_HEIGHT);
         }
         else if (texture)
         {
@@ -1142,73 +1108,6 @@ void render_draw_3d_line(Vec3 start, Vec3 end, Mat4 vp, uint32_t color)
     Vec4 b = mat4_mul_vec4(vp, vec4_from_vec3(end, 1.0f));
 
     draw_projected_line(a, b, color);
-}
-
-static void tile_fill_z(const RenderCmd *cmd,
-                        int tx, int ty, int tw, int th)
-{
-    int min_x = min3(cmd->x0, cmd->x1, cmd->x2);
-    int max_x = max3(cmd->x0, cmd->x1, cmd->x2);
-    int min_y = min3(cmd->y0, cmd->y1, cmd->y2);
-    int max_y = max3(cmd->y0, cmd->y1, cmd->y2);
-
-    if (min_x < tx)
-        min_x = tx;
-    if (min_y < ty)
-        min_y = ty;
-    if (max_x > tx + tw - 1)
-        max_x = tx + tw - 1;
-    if (max_y > ty + th - 1)
-        max_y = ty + th - 1;
-
-    if (min_x > max_x || min_y > max_y)
-        return;
-
-    float area = edge_func(cmd->x0, cmd->y0, cmd->x1, cmd->y1, cmd->x2, cmd->y2);
-    if (area == 0)
-        return;
-
-    float inv_w0 = 1.0f / cmd->w0;
-    float inv_w1 = 1.0f / cmd->w1;
-    float inv_w2 = 1.0f / cmd->w2;
-
-    for (int y = min_y; y <= max_y; y++)
-    {
-        for (int x = min_x; x <= max_x; x++)
-        {
-            float bary0 = edge_func(cmd->x1, cmd->y1, cmd->x2, cmd->y2, x, y);
-            float bary1 = edge_func(cmd->x2, cmd->y2, cmd->x0, cmd->y0, x, y);
-            float bary2 = edge_func(cmd->x0, cmd->y0, cmd->x1, cmd->y1, x, y);
-
-            if ((bary0 >= 0 && bary1 >= 0 && bary2 >= 0) ||
-                (bary0 <= 0 && bary1 <= 0 && bary2 <= 0))
-            {
-                bary0 /= area;
-                bary1 /= area;
-                bary2 /= area;
-
-                float z = bary0 * cmd->z0 + bary1 * cmd->z1 + bary2 * cmd->z2;
-                int idx = y * RENDER_WIDTH + x;
-                if (z >= g_zbuffer[idx])
-                    continue;
-
-                float interp_inv_w = bary0 * inv_w0 + bary1 * inv_w1 + bary2 * inv_w2;
-                float w = 1.0f / interp_inv_w;
-                uint32_t final_color = apply_fog(cmd->color, w);
-
-                g_zbuffer[idx] = z;
-                g_framebuffer[idx] = final_color;
-            }
-        }
-    }
-}
-
-static void draw_command(const RenderCmd *cmd, int x, int y, int w, int h)
-{
-    if (cmd->textured || cmd->shading)
-        draw_textured(cmd, x, y, w, h);
-    else
-        tile_fill_z(cmd, x, y, w, h);
 }
 
 static void tile_rasterize(int tile_x, int tile_y, int tile_w, int tile_h,
