@@ -93,9 +93,9 @@ void render_prepare_lighting(RenderShadingMode mode, const RenderLighting *light
         return;
 
     const RenderLight *sun = &lighting->lights[0];
-    g_lighting.legacy = lighting->ambient_color == RENDER_DEFAULT_LIGHT_COLOR &&
+    g_lighting.legacy = (lighting->ambient_color & 0xFFFFFFu) == 0xFFFFFFu &&
                         lighting->ambient_intensity == RENDER_DEFAULT_AMBIENT &&
-                        sun->enabled && sun->color == RENDER_DEFAULT_LIGHT_COLOR &&
+                        sun->enabled && (sun->color & 0xFFFFFFu) == 0xFFFFFFu &&
                         sun->intensity == RENDER_DEFAULT_DIRECTIONAL_INTENSITY;
     g_lighting.camera = camera;
     g_lighting.ambient = light_color(lighting->ambient_color, lighting->ambient_intensity);

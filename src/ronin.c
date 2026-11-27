@@ -1557,6 +1557,300 @@ RoninShadingMode roninGetShadingMode(const RoninEngine *engine)
     return engine->shading_mode;
 }
 
+static bool valid_light_intensity(float intensity)
+{
+    return isfinite(intensity) && intensity >= 0.0f && intensity <= RENDER_MAX_LIGHT_INTENSITY;
+}
+
+void roninSetAmbientLightColor(RoninEngine *engine, uint32_t color)
+{
+    engine->lighting.ambient_color = color;
+}
+
+uint32_t roninGetAmbientLightColor(const RoninEngine *engine)
+{
+    return engine->lighting.ambient_color;
+}
+
+bool roninSetAmbientLightIntensity(RoninEngine *engine, float intensity)
+{
+    if (!valid_light_intensity(intensity))
+        return false;
+    engine->lighting.ambient_intensity = intensity;
+    return true;
+}
+
+float roninGetAmbientLightIntensity(const RoninEngine *engine)
+{
+    return engine->lighting.ambient_intensity;
+}
+
+RoninLightId roninGetDefaultDirectionalLight(const RoninEngine *engine)
+{
+    return engine->lighting.lights[0].id;
+}
+
+static bool normalize_light_direction(Vec3 *direction)
+{
+    if (!finite_vector(*direction))
+        return false;
+
+    float length = vec3_length(*direction);
+    if (isfinite(length) && length >= sqrtf(FLT_MIN))
+        *direction = vec3_mul(*direction, 1.0f / length);
+    else
+    {
+        double x = direction->x, y = direction->y, z = direction->z;
+        double precise_length = sqrt(x * x + y * y + z * z);
+        if (precise_length == 0.0)
+            return false;
+        *direction = (Vec3){(float)(x / precise_length), (float)(y / precise_length),
+                            (float)(z / precise_length)};
+    }
+    return true;
+}
+
+static RoninLightId create_light(RoninEngine *engine, RenderLightType type,
+                                 Vec3 position, Vec3 direction)
+{
+    for (int i = 1; i < RENDER_MAX_LIGHTS; i++)
+    {
+        RenderLight *light = &engine->lighting.lights[i];
+        if (light->id != RONIN_INVALID_LIGHT_ID)
+            continue;
+        if (s_last_light_id == UINT64_MAX)
+            break;
+
+        *light = (RenderLight){
+            .id = ++s_last_light_id, .type = type, .position = position, .direction = direction,
+            .color = RENDER_DEFAULT_LIGHT_COLOR, .intensity = 1.0f, .range = 10.0f,
+            .inner_angle = PI / 6.0f, .outer_angle = PI / 4.0f, .enabled = true,
+        };
+        return light->id;
+    }
+    return RONIN_INVALID_LIGHT_ID;
+}
+
+RoninLightId roninCreateDirectionalLight(RoninEngine *engine, Vec3 direction)
+{
+    if (!normalize_light_direction(&direction))
+        return RONIN_INVALID_LIGHT_ID;
+    return create_light(engine, RENDER_LIGHT_DIRECTIONAL, (Vec3){0}, direction);
+}
+
+RoninLightId roninCreatePointLight(RoninEngine *engine, Vec3 position)
+{
+    if (!finite_vector(position))
+        return RONIN_INVALID_LIGHT_ID;
+    return create_light(engine, RENDER_LIGHT_POINT, position, (Vec3){0});
+}
+
+RoninLightId roninCreateSpotLight(RoninEngine *engine, Vec3 position, Vec3 direction)
+{
+    if (!finite_vector(position) || !normalize_light_direction(&direction))
+        return RONIN_INVALID_LIGHT_ID;
+    return create_light(engine, RENDER_LIGHT_SPOT, position, direction);
+}
+
+static int light_index(const RoninEngine *engine, RoninLightId light)
+{
+    if (light != RONIN_INVALID_LIGHT_ID)
+        for (int i = 0; i < RENDER_MAX_LIGHTS; i++)
+            if (engine->lighting.lights[i].id == light)
+                return i;
+    return -1;
+}
+
+bool roninSetLightPosition(RoninEngine *engine, RoninLightId light, Vec3 position)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || engine->lighting.lights[index].type == RENDER_LIGHT_DIRECTIONAL || !finite_vector(position))
+        return false;
+    engine->lighting.lights[index].position = position;
+    return true;
+}
+
+bool roninGetLightPosition(const RoninEngine *engine, RoninLightId light, Vec3 *position)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || engine->lighting.lights[index].type == RENDER_LIGHT_DIRECTIONAL || !position)
+        return false;
+    *position = engine->lighting.lights[index].position;
+    return true;
+}
+
+bool roninMoveLight(RoninEngine *engine, RoninLightId light, Vec3 displacement)
+{
+    Vec3 position;
+    return finite_vector(displacement) && roninGetLightPosition(engine, light, &position) &&
+           roninSetLightPosition(engine, light, vec3_add(position, displacement));
+}
+
+bool roninSetLightSourceDirection(RoninEngine *engine, RoninLightId light, Vec3 direction)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || engine->lighting.lights[index].type == RENDER_LIGHT_POINT ||
+        !normalize_light_direction(&direction))
+        return false;
+    engine->lighting.lights[index].direction = direction;
+    return true;
+}
+
+bool roninGetLightSourceDirection(const RoninEngine *engine, RoninLightId light, Vec3 *direction)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || engine->lighting.lights[index].type == RENDER_LIGHT_POINT || !direction)
+        return false;
+    *direction = engine->lighting.lights[index].direction;
+    return true;
+}
+
+bool roninSetLightColor(RoninEngine *engine, RoninLightId light, uint32_t color)
+{
+    int index = light_index(engine, light);
+    if (index < 0)
+        return false;
+    engine->lighting.lights[index].color = color;
+    return true;
+}
+
+bool roninGetLightColor(const RoninEngine *engine, RoninLightId light, uint32_t *color)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || !color)
+        return false;
+    *color = engine->lighting.lights[index].color;
+    return true;
+}
+
+bool roninSetLightIntensity(RoninEngine *engine, RoninLightId light, float intensity)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || !valid_light_intensity(intensity))
+        return false;
+    engine->lighting.lights[index].intensity = intensity;
+    return true;
+}
+
+bool roninGetLightIntensity(const RoninEngine *engine, RoninLightId light, float *intensity)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || !intensity)
+        return false;
+    *intensity = engine->lighting.lights[index].intensity;
+    return true;
+}
+
+bool roninSetLightRange(RoninEngine *engine, RoninLightId light, float range)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || engine->lighting.lights[index].type == RENDER_LIGHT_DIRECTIONAL ||
+        !isfinite(range) || range <= 0.0f)
+        return false;
+    engine->lighting.lights[index].range = range;
+    return true;
+}
+
+bool roninGetLightRange(const RoninEngine *engine, RoninLightId light, float *range)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || engine->lighting.lights[index].type == RENDER_LIGHT_DIRECTIONAL || !range)
+        return false;
+    *range = engine->lighting.lights[index].range;
+    return true;
+}
+
+bool roninSetSpotLightConeAngles(RoninEngine *engine, RoninLightId light, float inner, float outer)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || engine->lighting.lights[index].type != RENDER_LIGHT_SPOT ||
+        !isfinite(inner) || !isfinite(outer) || inner < 0.0f || inner >= outer ||
+        outer > PI * 0.5f || cosf(inner) <= cosf(outer))
+        return false;
+
+    engine->lighting.lights[index].inner_angle = inner;
+    engine->lighting.lights[index].outer_angle = outer;
+    return true;
+}
+
+bool roninGetSpotLightConeAngles(const RoninEngine *engine, RoninLightId light, float *inner, float *outer)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || engine->lighting.lights[index].type != RENDER_LIGHT_SPOT || !inner || !outer)
+        return false;
+
+    *inner = engine->lighting.lights[index].inner_angle;
+    *outer = engine->lighting.lights[index].outer_angle;
+    return true;
+}
+
+bool roninSetLightEnabled(RoninEngine *engine, RoninLightId light, bool enabled)
+{
+    int index = light_index(engine, light);
+    if (index < 0)
+        return false;
+    engine->lighting.lights[index].enabled = enabled;
+    return true;
+}
+
+bool roninIsLightEnabled(const RoninEngine *engine, RoninLightId light)
+{
+    int index = light_index(engine, light);
+    return index >= 0 && engine->lighting.lights[index].enabled;
+}
+
+bool roninIsLightValid(const RoninEngine *engine, RoninLightId light)
+{
+    return light_index(engine, light) >= 0;
+}
+
+bool roninGetLightType(const RoninEngine *engine, RoninLightId light, RoninLightType *type)
+{
+    int index = light_index(engine, light);
+    if (index < 0 || !type)
+        return false;
+
+    switch (engine->lighting.lights[index].type)
+    {
+    case RENDER_LIGHT_DIRECTIONAL: *type = RONIN_LIGHT_DIRECTIONAL; break;
+    case RENDER_LIGHT_POINT: *type = RONIN_LIGHT_POINT; break;
+    case RENDER_LIGHT_SPOT: *type = RONIN_LIGHT_SPOT; break;
+    }
+    return true;
+}
+
+int roninGetLightCount(const RoninEngine *engine)
+{
+    int count = 0;
+    for (int i = 0; i < RENDER_MAX_LIGHTS; i++)
+        if (engine->lighting.lights[i].id != RONIN_INVALID_LIGHT_ID)
+            count++;
+    return count;
+}
+
+RoninLightId roninGetLightIdAtIndex(const RoninEngine *engine, int index)
+{
+    if (index < 0)
+        return RONIN_INVALID_LIGHT_ID;
+
+    for (int i = 0; i < RENDER_MAX_LIGHTS; i++)
+    {
+        RoninLightId light = engine->lighting.lights[i].id;
+        if (light != RONIN_INVALID_LIGHT_ID && index-- == 0)
+            return light;
+    }
+    return RONIN_INVALID_LIGHT_ID;
+}
+
+bool roninDestroyLight(RoninEngine *engine, RoninLightId light)
+{
+    int index = light_index(engine, light);
+    if (index <= 0)
+        return false;
+    engine->lighting.lights[index] = (RenderLight){0};
+    return true;
+}
+
 bool roninSetEntitySpecularStrength(RoninEngine *engine, RoninEntityId entity, float strength)
 {
     int index = entity_index(&engine->scene, entity);
@@ -1603,12 +1897,8 @@ bool roninGetEntityShininess(const RoninEngine *engine, RoninEntityId entity, fl
 
 bool roninSetLightDirection(RoninEngine *engine, Vec3 direction)
 {
-    float length = vec3_length(direction);
-    if (!isfinite(length) || length <= 0.0f)
-        return false;
-
-    engine->lighting.lights[0].direction = vec3_mul(direction, -1.0f / length);
-    return true;
+    return roninSetLightSourceDirection(engine, roninGetDefaultDirectionalLight(engine),
+                                        vec3_mul(direction, -1.0f));
 }
 
 bool roninSetSIMDEnabled(RoninEngine *engine, bool enabled)

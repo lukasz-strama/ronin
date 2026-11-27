@@ -234,10 +234,79 @@ typedef enum
     RONIN_SHADING_PHONG
 } RoninShadingMode;
 
-// Flat is the default. Shading applies equally to textured and untextured surfaces.
-// Fog is independent of shading. An invalid mode leaves the current setting intact.
+// Flat (the default) evaluates lighting once per original triangle, Gouraud once
+// per vertex, and Phong per visible fragment. Unlit keeps the base color. All modes
+// work with or without textures and fog. Invalid modes leave the setting unchanged.
 bool roninSetShadingMode(RoninEngine *engine, RoninShadingMode mode);
 RoninShadingMode roninGetShadingMode(const RoninEngine *engine);
+
+// Light colors are 0xAARRGGBB with alpha ignored. RGB and material/texture channels
+// are used directly as approximate linear values, with no gamma conversion.
+// Intensities are finite multipliers in [0, 1000]. Zero contributes no illumination.
+// Ambient light defaults to white at 0.15 and affects every lit surface uniformly.
+void roninSetAmbientLightColor(RoninEngine *engine, uint32_t color);
+uint32_t roninGetAmbientLightColor(const RoninEngine *engine);
+bool roninSetAmbientLightIntensity(RoninEngine *engine, float intensity);
+float roninGetAmbientLightIntensity(const RoninEngine *engine);
+
+typedef uint64_t RoninLightId;
+#define RONIN_INVALID_LIGHT_ID ((RoninLightId)0)
+
+typedef enum
+{
+    RONIN_LIGHT_DIRECTIONAL,
+    RONIN_LIGHT_POINT,
+    RONIN_LIGHT_SPOT
+} RoninLightType;
+
+// Up to 16 engine-owned lights including the default directional source. Creation
+// returns the invalid ID on invalid arguments or exhaustion. IDs are never reused.
+// The default light stays valid until engine destruction. It starts enabled, white
+// at 0.85, with rays traveling along (-0.5, -1, 0.5). Default Flat preserves the
+// historical diffuse appearance, including mesh-specific ambient coefficients.
+// New lights start enabled and white at 1. Local lights start with a range of 10
+// world units. Spot lights start with inner/outer half-angles of pi/6 and pi/4.
+RoninLightId roninGetDefaultDirectionalLight(const RoninEngine *engine);
+RoninLightId roninCreateDirectionalLight(RoninEngine *engine, Vec3 direction);
+RoninLightId roninCreatePointLight(RoninEngine *engine, Vec3 position);
+RoninLightId roninCreateSpotLight(RoninEngine *engine, Vec3 position, Vec3 direction);
+
+// Operations return false for invalid IDs, unsupported properties, NULL outputs
+// or invalid arguments and leave state and outputs unchanged.
+// Positions and relative displacements are in world units and apply to local lights.
+bool roninSetLightPosition(RoninEngine *engine, RoninLightId light, Vec3 position);
+bool roninGetLightPosition(const RoninEngine *engine, RoninLightId light, Vec3 *position);
+bool roninMoveLight(RoninEngine *engine, RoninLightId light, Vec3 displacement);
+
+// Directional and spot directions describe where rays travel. Inputs must be
+// finite and nonzero and are normalized. The legacy setter instead takes a
+// vector toward the default directional light, with its original sign convention.
+bool roninSetLightSourceDirection(RoninEngine *engine, RoninLightId light, Vec3 direction);
+bool roninGetLightSourceDirection(const RoninEngine *engine, RoninLightId light, Vec3 *direction);
+bool roninSetLightDirection(RoninEngine *engine, Vec3 direction);
+
+bool roninSetLightColor(RoninEngine *engine, RoninLightId light, uint32_t color);
+bool roninGetLightColor(const RoninEngine *engine, RoninLightId light, uint32_t *color);
+bool roninSetLightIntensity(RoninEngine *engine, RoninLightId light, float intensity);
+bool roninGetLightIntensity(const RoninEngine *engine, RoninLightId light, float *intensity);
+
+// A local light's range is finite and positive, in world units. Distance attenuation
+// is max(0, 1 - (distance/range)^2)^2. The coincident point has no defined light direction.
+bool roninSetLightRange(RoninEngine *engine, RoninLightId light, float range);
+bool roninGetLightRange(const RoninEngine *engine, RoninLightId light, float *range);
+// Spot half-angles are in radians, with 0 <= inner < outer <= pi/2 and distinct
+// floating-point cosines. Angular attenuation is smoothstep from outer to inner cosine.
+bool roninSetSpotLightConeAngles(RoninEngine *engine, RoninLightId light, float inner, float outer);
+bool roninGetSpotLightConeAngles(const RoninEngine *engine, RoninLightId light, float *inner, float *outer);
+
+bool roninSetLightEnabled(RoninEngine *engine, RoninLightId light, bool enabled);
+bool roninIsLightEnabled(const RoninEngine *engine, RoninLightId light);
+bool roninIsLightValid(const RoninEngine *engine, RoninLightId light);
+bool roninGetLightType(const RoninEngine *engine, RoninLightId light, RoninLightType *type);
+// Dense, zero-based enumeration includes the default and disabled lights. Indices can
+// change on creation/destruction. Out-of-range indices return the invalid ID.
+int roninGetLightCount(const RoninEngine *engine);
+RoninLightId roninGetLightIdAtIndex(const RoninEngine *engine, int index);
 
 // OBJ materials use Kd when no diffuse texture is assigned, and Ks/Ns for gloss.
 // Procedural geometry and missing properties default to zero specular and shininess 32.
@@ -257,7 +326,6 @@ bool roninSetRenderResolution(RoninEngine *engine, int width, int height);
 void roninGetRenderResolution(const RoninEngine *engine, int *width, int *height);
 bool roninSetVerticalSyncEnabled(RoninEngine *engine, bool enabled);
 bool roninIsVerticalSyncEnabled(const RoninEngine *engine);
-bool roninSetLightDirection(RoninEngine *engine, Vec3 direction);
 
 typedef struct
 {
@@ -315,7 +383,9 @@ bool roninUnloadModel(RoninEngine *engine, RoninModel *model);
 bool roninUnloadTexture(RoninEngine *engine, RoninTexture *texture);
 bool roninUnloadLevel(RoninEngine *engine, RoninLevel *level);
 void roninUnloadWorldGeometry(RoninEngine *engine);
-// Releases the window, world, entities, and all remaining models, textures, and levels.
+// Returns false for invalid IDs and for the permanent default directional light.
+bool roninDestroyLight(RoninEngine *engine, RoninLightId light);
+// Releases the window, world, entities, and all remaining models, textures, levels, and lights.
 void roninDestroyEngine(RoninEngine *engine);
 
 // Advanced access
