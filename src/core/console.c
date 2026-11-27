@@ -158,6 +158,51 @@ int demo_get_entity_slot(const CommandContext *ctx, RoninEntityId entity)
     return -1;
 }
 
+static void report_entity_line(Console *con, const char *format, ...)
+{
+    char line[CONSOLE_LOG_LINE_LEN];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+
+    console_log(con, "%s", line);
+    LOG_INFO("%s", line);
+}
+
+bool console_report_entity(Console *con, const CommandContext *ctx, RoninEntityId entity,
+                           const char *action, const Vec3 *projectile_position)
+{
+    int slot = demo_get_entity_slot(ctx, entity);
+    Vec3 position;
+    if (slot < 0 || !roninGetEntityPosition(ctx->engine, entity, &position))
+        return false;
+
+    const char *type = ctx->entities[slot].level_type;
+    report_entity_line(con, "%s entity #%d (%.16s, ID: %" PRIu64 ")",
+                       action, slot, type ? type : "unknown", entity);
+    if (projectile_position)
+    {
+        report_entity_line(con, "Entity position: (%.6g, %.6g, %.6g)", position.x, position.y, position.z);
+        report_entity_line(con, "Projectile position: (%.6g, %.6g, %.6g)",
+                           projectile_position->x, projectile_position->y, projectile_position->z);
+    }
+    else
+    {
+        report_entity_line(con, "Position: (%.6g, %.6g, %.6g)", position.x, position.y, position.z);
+        Vec3 rotation;
+        if (roninGetEntityRotation(ctx->engine, entity, &rotation))
+            report_entity_line(con, "Rotation: (%.6g, %.6g, %.6g) deg",
+                               (double)rotation.x * DEGREES_PER_RADIAN,
+                               (double)rotation.y * DEGREES_PER_RADIAN,
+                               (double)rotation.z * DEGREES_PER_RADIAN);
+        float scale;
+        if (roninGetEntityScale(ctx->engine, entity, &scale))
+            report_entity_line(con, "Scale: %.6g", scale);
+    }
+    return true;
+}
+
 static void clear_level_sun(CommandContext *ctx)
 {
     roninDestroyLight(ctx->engine, ctx->level_sun);
@@ -776,6 +821,31 @@ static void command_light(Console *con, RoninEngine *engine, int count, char *co
         console_log(con, "Invalid light arguments or unsupported property.");
 }
 
+static RoninEntityId resolve_entity_argument(const CommandContext *ctx, const char *argument)
+{
+    if (strcmp(argument, "sel") == 0 || strcmp(argument, "selected") == 0)
+        return ctx->selected_entity;
+
+    uint64_t slot;
+    if (parse_decimal(argument, DEMO_ENTITY_SLOT_LIMIT - 1, &slot) &&
+        slot < (uint64_t)ctx->entity_slot_count)
+        return ctx->entities[slot].id;
+    return RONIN_INVALID_ENTITY_ID;
+}
+
+static void command_entity(Console *con, const CommandContext *ctx, int count, char *const *args)
+{
+    if (count != 2 || strcmp(args[0], "info") != 0)
+    {
+        console_log(con, "Usage: entity info <slot|sel>");
+        return;
+    }
+
+    RoninEntityId entity = resolve_entity_argument(ctx, args[1]);
+    if (!console_report_entity(con, ctx, entity, "Inspecting", NULL))
+        console_log(con, "Invalid entity slot or selection: %.24s", args[1]);
+}
+
 static void command_material(Console *con, const CommandContext *ctx, int count, char *const *args)
 {
     bool info = count == 2 && strcmp(args[0], "info") == 0;
@@ -788,13 +858,7 @@ static void command_material(Console *con, const CommandContext *ctx, int count,
         return;
     }
 
-    uint64_t slot;
-    RoninEntityId entity = RONIN_INVALID_ENTITY_ID;
-    if (strcmp(args[1], "sel") == 0 || strcmp(args[1], "selected") == 0)
-        entity = ctx->selected_entity;
-    else if (parse_decimal(args[1], DEMO_ENTITY_SLOT_LIMIT - 1, &slot) &&
-             slot < (uint64_t)ctx->entity_slot_count)
-        entity = ctx->entities[slot].id;
+    RoninEntityId entity = resolve_entity_argument(ctx, args[1]);
 
     RoninEngine *engine = ctx->engine;
     if (!roninIsEntityValid(engine, entity))
@@ -863,6 +927,7 @@ void console_execute(Console *con, CommandContext *ctx)
         console_log(con, " help               - show this");
         console_log(con, " spawn teapot       - add teapot");
         console_log(con, " move <#|sel> x y z - move entity");
+        console_log(con, " entity info <slot|sel> - inspect an entity");
         console_log(con, " deselect           - clear sel");
         console_log(con, " fly                - toggle fly");
         console_log(con, " fly_speed <N>      - fly speed");
@@ -894,6 +959,8 @@ void console_execute(Console *con, CommandContext *ctx)
     }
     else if (strcmp(tokens[0], "camera") == 0)
         command_camera(con, ctx->engine, ntokens - 1, tokens + 1);
+    else if (strcmp(tokens[0], "entity") == 0)
+        command_entity(con, ctx, ntokens - 1, tokens + 1);
     else if (strcmp(tokens[0], "shading") == 0)
         command_shading(con, ctx->engine, ntokens - 1, tokens + 1);
     else if (strcmp(tokens[0], "ambient") == 0)

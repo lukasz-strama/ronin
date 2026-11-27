@@ -66,6 +66,8 @@ typedef struct
 
 bool demo_track_entity(CommandContext *ctx, RoninEntityId entity, const char *level_type);
 int demo_get_entity_slot(const CommandContext *ctx, RoninEntityId entity);
+bool console_report_entity(Console *con, const CommandContext *ctx, RoninEntityId entity,
+                           const char *action, const Vec3 *projectile_position);
 void console_execute(Console *con, CommandContext *ctx);
 
 #endif

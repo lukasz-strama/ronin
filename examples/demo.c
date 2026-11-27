@@ -817,8 +817,7 @@ static void update_projectiles(DemoState *demo, float delta_time)
             {
                 projectile->active = false;
                 entity->hit_timer = HIT_FLASH_DURATION;
-                LOG_INFO("Projectile hit entity %d!", slot);
-                console_log(&demo->console, "Hit entity %d!", slot);
+                console_report_entity(&demo->console, &demo->commands, entity->id, "Hit", &projectile->position);
                 break;
             }
         }
@@ -861,12 +860,7 @@ static void update_entity_selection(DemoState *demo, Ray ray)
         return;
 
     demo->commands.selected_entity = demo->hovered_entity;
-    int slot = demo_get_entity_slot(&demo->commands, demo->hovered_entity);
-    if (slot >= 0)
-    {
-        LOG_INFO("Selected entity %d", slot);
-        console_log(&demo->console, "Selected entity %d", slot);
-    }
+    console_report_entity(&demo->console, &demo->commands, demo->hovered_entity, "Selected", NULL);
 
     show_interaction_ray(demo, ray);
     demo->select_requested = false;
