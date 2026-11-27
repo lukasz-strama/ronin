@@ -6,7 +6,6 @@
 
 #include "ronin.h"
 #include "core/log.h"
-#include "graphics/render.h"
 #include "core/console.h"
 
 #define COLOR_BLACK 0xFF000000
@@ -60,6 +59,35 @@ typedef struct
     int *resolution_index;
 } MenuData;
 
+typedef enum
+{
+    MENU_NO_ACTION,
+    MENU_RESUME,
+    MENU_OPEN_CONSOLE,
+    MENU_QUIT,
+} MenuAction;
+
+typedef struct
+{
+    RoninEngine *engine;
+    Console console;
+    CommandContext commands;
+    GameState mode;
+    MenuState menu;
+    float menu_scroll;
+    bool menu_input_blocked;
+    int resolution_index;
+    bool frustum_culling;
+    bool debug_aabb;
+    bool shoot_requested;
+    bool select_requested;
+    RoninEntityId hovered_entity;
+    Projectile projectiles[MAX_PROJECTILES];
+    Vec3 debug_ray_start;
+    Vec3 debug_ray_end;
+    float debug_ray_timer;
+} DemoState;
+
 static int measure_text_width(const RoninEngine *engine, const char *text)
 {
     int width;
@@ -90,8 +118,6 @@ static bool hud_button(RoninEngine *engine, int x, int y, int w, int h, const ch
 
 static int g_clip_top = 0;
 static int g_clip_bottom;
-static float settings_scroll = 0.0f;
-static bool settings_input_blocked = false;
 
 #define LIST_HEADER_H 16
 #define LIST_TOGGLE_H 18
@@ -244,8 +270,10 @@ static void draw_list_slider(RoninEngine *engine, int x, int *y, int w,
     blit_clipped(engine, hx, bar_y + 1, hw, bar_h - 2, hover ? 0xFFFFFFFF : 0xFFBBBBBB);
 }
 
-static int hud_draw_pause_menu(RoninEngine *engine, int mx, int my, bool clicked, bool mouse_down, float scroll_delta, MenuState *state, MenuData *data)
+static MenuAction draw_pause_menu(DemoState *demo, int mx, int my, bool clicked,
+                                  bool mouse_down, float scroll_delta, const MenuData *data)
 {
+    RoninEngine *engine = demo->engine;
     int width, height;
     roninGetRenderResolution(engine, &width, &height);
     // Preserve the stippled pause overlay.
@@ -259,37 +287,37 @@ static int hud_draw_pause_menu(RoninEngine *engine, int mx, int my, bool clicked
     int btn_h = 20;
     int spacing = 6;
 
-    if (*state == MENU_MAIN)
+    if (demo->menu == MENU_MAIN)
     {
         roninDrawText(engine, "PAUSED", cx - measure_text_width(engine, "PAUSED") / 2,
                       cy - 60, 0xFFFFFFFF);
         int start_y = cy - 20;
 
         if (hud_button(engine, cx - btn_w / 2, start_y, btn_w, btn_h, "RESUME", mx, my, clicked))
-            return 1;
+            return MENU_RESUME;
         start_y += btn_h + spacing;
 
         if (hud_button(engine, cx - btn_w / 2, start_y, btn_w, btn_h, "SETTINGS", mx, my, clicked))
         {
-            *state = MENU_SETTINGS;
-            settings_scroll = 0.0f;
-            settings_input_blocked = true;
+            demo->menu = MENU_SETTINGS;
+            demo->menu_scroll = 0.0f;
+            demo->menu_input_blocked = true;
         }
         start_y += btn_h + spacing;
 
         if (hud_button(engine, cx - btn_w / 2, start_y, btn_w, btn_h, "CONSOLE", mx, my, clicked))
-            return 2;
+            return MENU_OPEN_CONSOLE;
         start_y += btn_h + spacing;
 
         if (hud_button(engine, cx - btn_w / 2, start_y, btn_w, btn_h, "QUIT", mx, my, clicked))
-            return 3;
+            return MENU_QUIT;
     }
-    else if (*state == MENU_SETTINGS)
+    else if (demo->menu == MENU_SETTINGS)
     {
-        if (settings_input_blocked)
+        if (demo->menu_input_blocked)
         {
             if (!mouse_down)
-                settings_input_blocked = false;
+                demo->menu_input_blocked = false;
             clicked = false;
             mouse_down = false;
         }
@@ -332,11 +360,11 @@ static int hud_draw_pause_menu(RoninEngine *engine, int mx, int my, bool clicked
             max_scroll = 0;
 
         // Apply scroll input
-        settings_scroll -= scroll_delta * LIST_TOGGLE_H;
-        if (settings_scroll < 0)
-            settings_scroll = 0;
-        if (settings_scroll > max_scroll)
-            settings_scroll = max_scroll;
+        demo->menu_scroll -= scroll_delta * LIST_TOGGLE_H;
+        if (demo->menu_scroll < 0)
+            demo->menu_scroll = 0;
+        if (demo->menu_scroll > max_scroll)
+            demo->menu_scroll = max_scroll;
 
         // Set clip region
         g_clip_top = list_y;
@@ -345,7 +373,7 @@ static int hud_draw_pause_menu(RoninEngine *engine, int mx, int my, bool clicked
         // List background
         roninDrawFilledRectangle(engine, list_x, list_y, list_w, list_h, 0xFF161616);
 
-        int iy = list_y - (int)settings_scroll;
+        int iy = list_y - (int)demo->menu_scroll;
 
         // --- GRAPHICS ---
         draw_list_header(engine, list_x, &iy, list_w, "GRAPHICS");
@@ -390,7 +418,7 @@ static int hud_draw_pause_menu(RoninEngine *engine, int mx, int my, bool clicked
             if (thumb_h < 12)
                 thumb_h = 12;
 
-            float scroll_ratio = (max_scroll > 0) ? settings_scroll / max_scroll : 0;
+            float scroll_ratio = (max_scroll > 0) ? demo->menu_scroll / max_scroll : 0;
             int thumb_y = sb_y + (int)(scroll_ratio * (sb_h - thumb_h));
 
             bool sb_hover = (mx >= sb_x && mx < sb_x + sb_w &&
@@ -406,7 +434,7 @@ static int hud_draw_pause_menu(RoninEngine *engine, int mx, int my, bool clicked
                     click_pos = 0;
                 if (click_pos > 1)
                     click_pos = 1;
-                settings_scroll = click_pos * max_scroll;
+                demo->menu_scroll = click_pos * max_scroll;
             }
         }
 
@@ -415,33 +443,33 @@ static int hud_draw_pause_menu(RoninEngine *engine, int mx, int my, bool clicked
         roninDrawFilledRectangle(engine, panel_x + 4, back_y - 4, panel_w - 8, 1, 0xFF333333);
 
         if (hud_button(engine, cx - btn_w / 2, back_y, btn_w, btn_h, "BACK", mx, my, clicked))
-            *state = MENU_MAIN;
+            demo->menu = MENU_MAIN;
     }
 
-    return 0;
+    return MENU_NO_ACTION;
 }
 
-static void game_set_state(GameState *state, GameState next_state) {
-    *state = next_state;
-    // Text input enables compositor input methods; only the console needs it.
-    if (next_state == GAME_STATE_CONSOLE) {
-        SDL_StartTextInput();
-    } else {
-        SDL_StopTextInput();
-    }
-}
-
-int main(int argc, char *argv[])
+static void set_demo_mode(DemoState *demo, GameState mode)
 {
-    (void)argc;
-    (void)argv;
+    demo->mode = mode;
+    // Only the console needs compositor text input.
+    if (mode == GAME_STATE_CONSOLE)
+        SDL_StartTextInput();
+    else
+        SDL_StopTextInput();
+}
 
-    RoninEngineConfiguration config = roninGetDefaultEngineConfiguration();
-    config.windowTitle = "Software Renderer";
-    RoninEngine *engine = roninCreateEngine(&config);
-    if (!engine)
-        return 1;
+static void resume_playing(DemoState *demo)
+{
+    set_demo_mode(demo, GAME_STATE_PLAYING);
+    roninSetRelativeMouseModeEnabled(demo->engine, true);
+    demo->menu = MENU_MAIN;
+    LOG_INFO("Resumed");
+}
 
+static bool create_demo_scene(DemoState *demo)
+{
+    RoninEngine *engine = demo->engine;
     roninSetFogConfiguration(engine, (RoninFogConfiguration){
         .enabled = true, .startDistance = 50.0f, .endDistance = 500.0f, .color = 0xFF808080});
     roninSetSkyboxColors(engine, 0xFF202050, 0xFF808080);
@@ -451,16 +479,11 @@ int main(int argc, char *argv[])
     RoninModel *teapot = roninLoadModelFromFile(engine, "assets/utah_teapot.obj");
     RoninTexture *floor_texture = roninCreateCheckerboardTexture(engine, 64, 8, 0xFFFF69B4, 0xFF808080);
     if (!plane || !cube || !teapot || !floor_texture)
-    {
-        roninDestroyEngine(engine);
-        return 1;
-    }
+        return false;
 
-    GameState game_state;
-    bool debug_aabb = false;
-    CommandContext cmd_ctx = {
+    demo->commands = (CommandContext){
         .engine = engine, .teapot = teapot, .cube = cube,
-        .state = &game_state, .debug_aabb = &debug_aabb};
+        .state = &demo->mode, .debug_aabb = &demo->debug_aabb};
 
     float floor_half = FLOOR_TOTAL_SIZE / 2.0f;
     float tile_center = FLOOR_TILE_SIZE / 2.0f;
@@ -471,11 +494,9 @@ int main(int argc, char *argv[])
             Vec3 position = {-floor_half + tile_center + column * FLOOR_TILE_SIZE, 0,
                              -floor_half + tile_center + row * FLOOR_TILE_SIZE};
             RoninEntityId tile = roninCreateEntityFromModel(engine, plane, position, 1.0f);
-            if (!demo_track_entity(&cmd_ctx, tile, NULL))
-            {
-                roninDestroyEngine(engine);
-                return 1;
-            }
+            if (!demo_track_entity(&demo->commands, tile, NULL))
+                return false;
+
             roninSetEntityTexture(engine, tile, floor_texture, 0.5f);
             roninSetEntityWorldSpaceTextureEnabled(engine, tile, true);
             roninSetEntityPickable(engine, tile, false);
@@ -493,26 +514,20 @@ int main(int argc, char *argv[])
     for (int i = 0; i < 4; i++)
     {
         RoninEntityId entity = roninCreateEntityFromModel(engine, cube, cube_positions[i], 1.0f);
-        if (!demo_track_entity(&cmd_ctx, entity, "cube"))
-        {
-            roninDestroyEngine(engine);
-            return 1;
-        }
+        if (!demo_track_entity(&demo->commands, entity, "cube"))
+            return false;
+
         roninSetEntityRotationSpeed(engine, entity, (Vec3){0, 0.8f, 0});
-        AABB bounds;
-        if (roninGetEntityBounds(engine, entity, &bounds))
-            roninAddCameraCollider(engine, bounds);
+        roninAddCameraColliderFromEntity(engine, entity);
     }
 
     RoninEntityId teapot_entity = roninCreateEntityFromModel(engine, teapot, (Vec3){3.0f, 0.0f, -3.0f}, 0.4f);
-    if (!demo_track_entity(&cmd_ctx, teapot_entity, "teapot"))
-    {
-        roninDestroyEngine(engine);
-        return 1;
-    }
-    roninSetEntityRotationSpeed(engine, teapot_entity, (Vec3){0, 0.8f, 0});
+    if (!demo_track_entity(&demo->commands, teapot_entity, "teapot"))
+        return false;
 
+    roninSetEntityRotationSpeed(engine, teapot_entity, (Vec3){0, 0.8f, 0});
     roninSetCameraPosition(engine, (Vec3){0, 2, 0});
+
     float wall_thick = 0.5f;
     roninAddCameraCollider(engine, (AABB){
         .min = {-floor_half, -1, -floor_half - wall_thick}, .max = {floor_half, 10, -floor_half}});
@@ -522,462 +537,481 @@ int main(int argc, char *argv[])
         .min = {-floor_half - wall_thick, -1, -floor_half}, .max = {-floor_half, 10, floor_half}});
     roninAddCameraCollider(engine, (AABB){
         .min = {floor_half, -1, -floor_half}, .max = {floor_half + wall_thick, 10, floor_half}});
-    AABB teapot_bounds;
-    if (roninGetEntityBounds(engine, teapot_entity, &teapot_bounds))
-        roninAddCameraCollider(engine, teapot_bounds);
+    roninAddCameraColliderFromEntity(engine, teapot_entity);
 
     LOG_INFO("Scene populated: %d entities", roninGetEntityCount(engine));
     LOG_INFO("Registered %d colliders", roninGetCameraColliderCount(engine));
+    return true;
+}
 
-    game_set_state(&game_state, GAME_STATE_PLAYING);
-    Console console;
-    console_init(&console);
-    console_log(&console, "Engine console ready. Type 'help'.");
-    int resolution_index = 1; // 0=320x240, 1=640x480, 2=800x600
-
-    bool shoot_requested = false;
-    bool select_requested = false;
-
-    RoninEntityId hovered_entity = RONIN_INVALID_ENTITY_ID;
-
-    Projectile projectiles[MAX_PROJECTILES] = {0};
-
-    // Debug ray visualization
-    Vec3 debug_ray_start = {0, 0, 0};
-    Vec3 debug_ray_end = {0, 0, 0};
-    float debug_ray_timer = 0;
-
-    bool frustum_culling = true;
-    MenuState menu_state = MENU_MAIN;
-
-    roninSetRelativeMouseModeEnabled(engine, true);
-    LOG_INFO("Entering main loop (WASD + Mouse, ESC=Pause, ~=Console)");
-
-    while (roninIsWindowOpen(engine))
+static void handle_console_event(DemoState *demo, const SDL_Event *event)
+{
+    if (event->type == SDL_TEXTINPUT)
     {
-        roninBeginFrame(engine);
-        float dt = roninGetFrameDeltaTime(engine);
+        char character = event->text.text[0];
+        if (character != '`' && character != '~')
+            console_push_char(&demo->console, character);
+        return;
+    }
 
-        SDL_Event event;
-        while (roninPollInputEvent(engine, &event))
+    if (event->type != SDL_KEYDOWN)
+        return;
+
+    switch (event->key.keysym.sym)
+    {
+    case SDLK_BACKQUOTE:
+        set_demo_mode(demo, GAME_STATE_PLAYING);
+        roninSetRelativeMouseModeEnabled(demo->engine, true);
+        LOG_INFO("Console closed");
+        break;
+    case SDLK_ESCAPE:
+        set_demo_mode(demo, GAME_STATE_PAUSED);
+        break;
+    case SDLK_RETURN:
+        console_execute(&demo->console, &demo->commands);
+        set_demo_mode(demo, demo->mode);
+        break;
+    case SDLK_BACKSPACE:
+        console_pop_char(&demo->console);
+        break;
+    case SDLK_PAGEUP:
+    case SDLK_UP:
+        console_scroll(&demo->console, 1);
+        break;
+    case SDLK_PAGEDOWN:
+    case SDLK_DOWN:
+        console_scroll(&demo->console, -1);
+        break;
+    }
+}
+
+static void handle_paused_event(DemoState *demo, const SDL_Event *event)
+{
+    if (event->type != SDL_KEYDOWN)
+        return;
+
+    switch (event->key.keysym.sym)
+    {
+    case SDLK_ESCAPE:
+        if (demo->menu == MENU_MAIN)
+            resume_playing(demo);
+        else
+            demo->menu = MENU_MAIN;
+        break;
+    case SDLK_BACKQUOTE:
+        set_demo_mode(demo, GAME_STATE_CONSOLE);
+        LOG_INFO("Console opened from pause");
+        break;
+    case SDLK_q:
+        roninRequestWindowClose(demo->engine);
+        break;
+    }
+}
+
+static void handle_playing_event(DemoState *demo, const SDL_Event *event)
+{
+    RoninEngine *engine = demo->engine;
+    switch (event->type)
+    {
+    case SDL_KEYDOWN:
+        switch (event->key.keysym.sym)
         {
-            if (!roninIsWindowOpen(engine))
-                break;
-
-            if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT)
-                SDL_free(event.drop.file);
-#if SDL_VERSION_ATLEAST(2, 0, 22)
-            if (event.type == SDL_TEXTEDITING_EXT)
-                SDL_free(event.editExt.text);
-#endif
-
-            // --- Console mode input ---
-            if (game_state == GAME_STATE_CONSOLE)
-            {
-                if (event.type == SDL_KEYDOWN)
-                {
-                    SDL_Keycode key = event.key.keysym.sym;
-                    if (key == SDLK_BACKQUOTE)
-                    {
-                        game_set_state(&game_state, GAME_STATE_PLAYING);
-                        roninSetRelativeMouseModeEnabled(engine, true);
-                        LOG_INFO("Console closed");
-                    }
-                    else if (key == SDLK_ESCAPE)
-                    {
-                        game_set_state(&game_state, GAME_STATE_PAUSED);
-                    }
-                    else if (key == SDLK_RETURN)
-                    {
-                        console_execute(&console, &cmd_ctx);
-                        game_set_state(&game_state, game_state);
-                    }
-                    else if (key == SDLK_BACKSPACE)
-                    {
-                        console_pop_char(&console);
-                    }
-                    else if (key == SDLK_PAGEUP || key == SDLK_UP)
-                    {
-                        console_scroll(&console, 1);
-                    }
-                    else if (key == SDLK_PAGEDOWN || key == SDLK_DOWN)
-                    {
-                        console_scroll(&console, -1);
-                    }
-                }
-                else if (event.type == SDL_TEXTINPUT)
-                {
-                    // Filter out backtick from text input
-                    char c = event.text.text[0];
-                    if (c != '`' && c != '~')
-                    {
-                        console_push_char(&console, c);
-                    }
-                }
-                continue;
-            }
-
-            // --- Paused mode input ---
-            if (game_state == GAME_STATE_PAUSED)
-            {
-                if (event.type == SDL_KEYDOWN)
-                {
-                    SDL_Keycode key = event.key.keysym.sym;
-                    if (key == SDLK_ESCAPE)
-                    {
-                        if (menu_state == MENU_MAIN)
-                        {
-                            game_set_state(&game_state, GAME_STATE_PLAYING);
-                            roninSetRelativeMouseModeEnabled(engine, true);
-                            LOG_INFO("Resumed");
-                        }
-                        else
-                        {
-                            menu_state = MENU_MAIN;
-                        }
-                    }
-                    else if (key == SDLK_BACKQUOTE)
-                    {
-                        game_set_state(&game_state, GAME_STATE_CONSOLE);
-                        LOG_INFO("Console opened from pause");
-                    }
-                    else if (key == SDLK_q)
-                    {
-                        roninRequestWindowClose(engine);
-                    }
-                }
-                continue;
-            }
-
-            // --- Playing mode input ---
-            if (event.type == SDL_KEYDOWN)
-            {
-                switch (event.key.keysym.sym)
-                {
-                case SDLK_ESCAPE:
-                    game_set_state(&game_state, GAME_STATE_PAUSED);
-                    roninSetRelativeMouseModeEnabled(engine, false);
-                    LOG_INFO("Paused");
-                    break;
-                case SDLK_BACKQUOTE:
-                    game_set_state(&game_state, GAME_STATE_CONSOLE);
-                    roninSetRelativeMouseModeEnabled(engine, false);
-                    LOG_INFO("Console opened");
-                    break;
-                case SDLK_b:
-                    debug_aabb = !debug_aabb;
-                    break;
-                }
-            }
-            if (event.type == SDL_MOUSEMOTION)
-            {
-                float delta_yaw = event.motion.xrel * MOUSE_SENSITIVITY;
-                float delta_pitch = -event.motion.yrel * MOUSE_SENSITIVITY;
-                roninRotateCamera(engine, delta_yaw, delta_pitch);
-            }
-            if (event.type == SDL_MOUSEBUTTONDOWN)
-            {
-                if (event.button.button == SDL_BUTTON_LEFT)
-                    shoot_requested = true;
-                else if (event.button.button == SDL_BUTTON_RIGHT)
-                    select_requested = true;
-            }
+        case SDLK_ESCAPE:
+            set_demo_mode(demo, GAME_STATE_PAUSED);
+            roninSetRelativeMouseModeEnabled(engine, false);
+            LOG_INFO("Paused");
+            break;
+        case SDLK_BACKQUOTE:
+            set_demo_mode(demo, GAME_STATE_CONSOLE);
+            roninSetRelativeMouseModeEnabled(engine, false);
+            LOG_INFO("Console opened");
+            break;
+        case SDLK_b:
+            demo->debug_aabb = !demo->debug_aabb;
+            break;
         }
+        break;
+    case SDL_MOUSEMOTION:
+        roninRotateCamera(engine, event->motion.xrel * MOUSE_SENSITIVITY,
+                          -event->motion.yrel * MOUSE_SENSITIVITY);
+        break;
+    case SDL_MOUSEBUTTONDOWN:
+        if (event->button.button == SDL_BUTTON_LEFT)
+            demo->shoot_requested = true;
+        else if (event->button.button == SDL_BUTTON_RIGHT)
+            demo->select_requested = true;
+        break;
+    }
+}
 
-        if (!roninIsWindowOpen(engine))
+static void process_demo_input(DemoState *demo)
+{
+    SDL_Event event;
+    while (roninPollInputEvent(demo->engine, &event))
+    {
+        if (!roninIsWindowOpen(demo->engine))
             break;
 
-        // --- Update (only while playing) ---
-        if (game_state == GAME_STATE_PLAYING)
+        if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT)
+            SDL_free(event.drop.file);
+#if SDL_VERSION_ATLEAST(2, 0, 22)
+        if (event.type == SDL_TEXTEDITING_EXT)
+            SDL_free(event.editExt.text);
+#endif
+
+        switch (demo->mode)
         {
-            // Combine held movement bindings before applying collision.
-            float current_speed = roninIsCameraCollisionEnabled(engine) ? WALK_SPEED : roninGetCameraFlySpeed(engine);
-            Vec3 forward = roninGetCameraForwardDirection(engine);
-            Vec3 right = roninGetCameraRightDirection(engine);
-            if (roninIsKeyDown(engine, SDL_SCANCODE_LSHIFT) || roninIsKeyDown(engine, SDL_SCANCODE_RSHIFT))
-                current_speed *= 2.0f;
+        case GAME_STATE_CONSOLE:
+            handle_console_event(demo, &event);
+            break;
+        case GAME_STATE_PAUSED:
+            handle_paused_event(demo, &event);
+            break;
+        case GAME_STATE_PLAYING:
+            handle_playing_event(demo, &event);
+            break;
+        }
+    }
+}
 
-            float move_speed = current_speed * dt;
-            Vec3 move_delta = {0, 0, 0};
-            if (roninIsKeyDown(engine, SDL_SCANCODE_W))
-                move_delta = vec3_add(move_delta, vec3_mul(forward, move_speed));
-            if (roninIsKeyDown(engine, SDL_SCANCODE_S))
-                move_delta = vec3_add(move_delta, vec3_mul(forward, -move_speed));
-            if (roninIsKeyDown(engine, SDL_SCANCODE_A))
-                move_delta = vec3_sub(move_delta, vec3_mul(right, move_speed));
-            if (roninIsKeyDown(engine, SDL_SCANCODE_D))
-                move_delta = vec3_add(move_delta, vec3_mul(right, move_speed));
+static void update_player_movement(RoninEngine *engine, float delta_time)
+{
+    float speed = roninIsCameraCollisionEnabled(engine) ? WALK_SPEED : roninGetCameraFlySpeed(engine);
+    if (roninIsKeyDown(engine, SDL_SCANCODE_LSHIFT) || roninIsKeyDown(engine, SDL_SCANCODE_RSHIFT))
+        speed *= 2.0f;
 
-            if (move_delta.x != 0 || move_delta.y != 0 || move_delta.z != 0)
-                roninMoveCamera(engine, move_delta);
+    float distance = speed * delta_time;
+    Vec3 forward = roninGetCameraForwardDirection(engine);
+    Vec3 right = roninGetCameraRightDirection(engine);
+    Vec3 displacement = {0};
+    // Apply the combined displacement once so diagonal moves share one collision step.
+    if (roninIsKeyDown(engine, SDL_SCANCODE_W))
+        displacement = vec3_add(displacement, vec3_mul(forward, distance));
+    if (roninIsKeyDown(engine, SDL_SCANCODE_S))
+        displacement = vec3_add(displacement, vec3_mul(forward, -distance));
+    if (roninIsKeyDown(engine, SDL_SCANCODE_A))
+        displacement = vec3_sub(displacement, vec3_mul(right, distance));
+    if (roninIsKeyDown(engine, SDL_SCANCODE_D))
+        displacement = vec3_add(displacement, vec3_mul(right, distance));
+    if (displacement.x != 0 || displacement.y != 0 || displacement.z != 0)
+        roninMoveCamera(engine, displacement);
 
-            // Apply gravity and handle jumping
-            roninApplyGravityToCamera(engine, dt);
-            if (roninIsKeyDown(engine, SDL_SCANCODE_SPACE))
-                roninMakeCameraJump(engine);
+    roninApplyGravityToCamera(engine, delta_time);
+    if (roninIsKeyDown(engine, SDL_SCANCODE_SPACE))
+        roninMakeCameraJump(engine);
+}
 
-            roninUpdateScene(engine, dt);
-            for (int i = 0; i < cmd_ctx.entity_slot_count; i++)
-            {
-                if (cmd_ctx.entities[i].hit_timer > 0)
-                    cmd_ctx.entities[i].hit_timer -= dt;
-            }
+static AABB projectile_bounds(Vec3 position)
+{
+    Vec3 half_size = {PROJECTILE_HALF_SIZE, PROJECTILE_HALF_SIZE, PROJECTILE_HALF_SIZE};
+    return aabb_from_center_size(position, half_size);
+}
 
-            // Projectile movement and collision
-            for (int i = 0; i < MAX_PROJECTILES; i++)
-            {
-                Projectile *p = &projectiles[i];
-                if (!p->active)
-                    continue;
+static void update_projectiles(DemoState *demo, float delta_time)
+{
+    for (int i = 0; i < demo->commands.entity_slot_count; i++)
+    {
+        DemoEntity *entity = &demo->commands.entities[i];
+        if (entity->hit_timer > 0)
+            entity->hit_timer -= delta_time;
+    }
 
-                p->lifetime -= dt;
-                if (p->lifetime <= 0)
-                {
-                    p->active = false;
-                    continue;
-                }
+    for (int i = 0; i < MAX_PROJECTILES; i++)
+    {
+        Projectile *projectile = &demo->projectiles[i];
+        if (!projectile->active)
+            continue;
 
-                p->position = vec3_add(p->position,
-                                       vec3_mul(p->direction, PROJECTILE_SPEED * dt));
-
-                // Check collision against pickable entities
-                AABB pbox = aabb_from_center_size(p->position,
-                                                  (Vec3){PROJECTILE_HALF_SIZE, PROJECTILE_HALF_SIZE, PROJECTILE_HALF_SIZE});
-
-                for (int j = 0; j < cmd_ctx.entity_slot_count; j++)
-                {
-                    DemoEntity *entity = &cmd_ctx.entities[j];
-                    AABB bounds;
-                    if (roninIsEntityPickable(engine, entity->id) &&
-                        roninGetEntityBounds(engine, entity->id, &bounds) && aabb_overlap(pbox, bounds))
-                    {
-                        p->active = false;
-                        entity->hit_timer = HIT_FLASH_DURATION;
-                        LOG_INFO("Projectile hit entity %d!", j);
-                        console_log(&console, "Hit entity %d!", j);
-                        break;
-                    }
-                }
-            }
-
-            if (debug_ray_timer > 0)
-                debug_ray_timer -= dt;
+        projectile->lifetime -= delta_time;
+        if (projectile->lifetime <= 0)
+        {
+            projectile->active = false;
+            continue;
         }
 
-        // --- Render (always) ---
-        int center_x, center_y;
-        roninGetRenderCenter(engine, &center_x, &center_y);
-        Ray center_ray = roninGetScreenRay(engine, center_x, center_y);
-        Vec3 camera_position = roninGetCameraPosition(engine);
-
-        // Hover detection and queued actions (only while playing)
-        if (game_state == GAME_STATE_PLAYING)
+        projectile->position = vec3_add(projectile->position,
+                                        vec3_mul(projectile->direction, PROJECTILE_SPEED * delta_time));
+        AABB box = projectile_bounds(projectile->position);
+        for (int slot = 0; slot < demo->commands.entity_slot_count; slot++)
         {
-            hovered_entity = roninCastRay(engine, center_ray, NULL);
-
-            if (shoot_requested)
+            DemoEntity *entity = &demo->commands.entities[slot];
+            AABB bounds;
+            if (roninIsEntityPickable(demo->engine, entity->id) &&
+                roninGetEntityBounds(demo->engine, entity->id, &bounds) && aabb_overlap(box, bounds))
             {
-                // Find a free projectile slot
-                for (int i = 0; i < MAX_PROJECTILES; i++)
-                {
-                    if (!projectiles[i].active)
-                    {
-                        projectiles[i].position = vec3_add(camera_position,
-                                                           vec3_mul(center_ray.direction, 0.5f));
-                        projectiles[i].direction = center_ray.direction;
-                        projectiles[i].lifetime = PROJECTILE_LIFETIME;
-                        projectiles[i].active = true;
-                        LOG_INFO("Projectile fired");
-                        break;
-                    }
-                }
-
-                if (console.debug_rays)
-                {
-                    debug_ray_start = camera_position;
-                    debug_ray_end = vec3_add(camera_position,
-                                             vec3_mul(center_ray.direction, 50.0f));
-                    debug_ray_timer = 3.0f;
-                }
-                shoot_requested = false;
-            }
-
-            if (select_requested)
-            {
-                cmd_ctx.selected_entity = hovered_entity;
-                int slot = demo_get_entity_slot(&cmd_ctx, hovered_entity);
-                if (slot >= 0)
-                {
-                    LOG_INFO("Selected entity %d", slot);
-                    console_log(&console, "Selected entity %d", slot);
-                }
-
-                if (console.debug_rays)
-                {
-                    debug_ray_start = camera_position;
-                    debug_ray_end = vec3_add(camera_position,
-                                             vec3_mul(center_ray.direction, 50.0f));
-                    debug_ray_timer = 3.0f;
-                }
-                select_requested = false;
+                projectile->active = false;
+                entity->hit_timer = HIT_FLASH_DURATION;
+                LOG_INFO("Projectile hit entity %d!", slot);
+                console_log(&demo->console, "Hit entity %d!", slot);
+                break;
             }
         }
-        else
+    }
+}
+
+static void show_interaction_ray(DemoState *demo, Ray ray)
+{
+    if (demo->console.debug_rays)
+    {
+        demo->debug_ray_start = ray.origin;
+        demo->debug_ray_end = vec3_add(ray.origin, vec3_mul(ray.direction, 50.0f));
+        demo->debug_ray_timer = 3.0f;
+    }
+}
+
+static void fire_projectile(DemoState *demo, Ray ray)
+{
+    for (int i = 0; i < MAX_PROJECTILES; i++)
+    {
+        if (!demo->projectiles[i].active)
         {
-            hovered_entity = RONIN_INVALID_ENTITY_ID;
-        }
-
-        roninSetFrustumCullingEnabled(engine, frustum_culling);
-        roninSetBackfaceCullingEnabled(engine, console.backface_cull);
-        roninSetWireframeEnabled(engine, console.wireframe);
-        roninRenderScene(engine);
-        if (roninIsMultithreadingEnabled(engine) && console.debug_tiles)
-            render_draw_tile_debug();
-
-        if (debug_aabb)
-        {
-            int collider_count = roninGetCameraColliderCount(engine);
-            for (int i = 0; i < collider_count; i++)
-            {
-                AABB bounds;
-                if (roninGetCameraColliderBounds(engine, i, &bounds))
-                    roninDrawBoundingBox(engine, bounds, COLOR_DEBUG_AABB);
-            }
-        }
-
-        AABB bounds;
-        if (roninGetEntityBounds(engine, hovered_entity, &bounds))
-            roninDrawBoundingBox(engine, bounds, COLOR_HOVER_AABB);
-        if (cmd_ctx.selected_entity != hovered_entity &&
-            roninGetEntityBounds(engine, cmd_ctx.selected_entity, &bounds))
-            roninDrawBoundingBox(engine, bounds, COLOR_SELECT_AABB);
-
-        for (int i = 0; i < cmd_ctx.entity_slot_count; i++)
-        {
-            const DemoEntity *entity = &cmd_ctx.entities[i];
-            if (entity->hit_timer > 0 && roninGetEntityBounds(engine, entity->id, &bounds))
-                roninDrawBoundingBox(engine, bounds, COLOR_HIT_FLASH);
-        }
-
-        Mat4 vp = roninGetViewProjectionMatrix(engine);
-        int render_width, render_height;
-        roninGetRenderResolution(engine, &render_width, &render_height);
-        for (int i = 0; i < MAX_PROJECTILES; i++)
-        {
-            if (!projectiles[i].active)
-                continue;
-
-            AABB pbox = aabb_from_center_size(projectiles[i].position,
-                                              (Vec3){PROJECTILE_HALF_SIZE, PROJECTILE_HALF_SIZE, PROJECTILE_HALF_SIZE});
-            roninDrawBoundingBox(engine, pbox, COLOR_PROJECTILE);
-
-            // Draw a bright center dot for visibility at distance
-            Vec4 cc = mat4_mul_vec4(vp,
-                                    vec4_from_vec3(projectiles[i].position, 1.0f));
-            if (cc.w > 0.1f)
-            {
-                ProjectedVertex pv = render_project_vertex(cc);
-                if (pv.screen.x > -2.0f && pv.screen.x < render_width + 1.0f &&
-                    pv.screen.y > -2.0f && pv.screen.y < render_height + 1.0f)
-                {
-                    int px = (int)pv.screen.x;
-                    int py = (int)pv.screen.y;
-                    roninDrawFilledRectangle(engine, px - 1, py - 1, 3, 3, 0xFFFF0000);
-                }
-            }
-        }
-
-        // Debug ray visualization
-        if (console.debug_rays && debug_ray_timer > 0)
-        {
-            roninDraw3DLine(engine, debug_ray_start, debug_ray_end, COLOR_DEBUG_RAY);
-        }
-
-        // --- HUD overlays ---
-        roninDrawCrosshair(engine, 0xFFFFFFFF);
-        if (console.show_debug)
-        {
-            roninDrawFramesPerSecond(engine);
-            roninDrawRenderingStatistics(engine, cmd_ctx.entity_slot_count);
-        }
-
-        int old_res_index = resolution_index;
-        if (game_state == GAME_STATE_PAUSED)
-        {
-            int mx, my;
-            float wheel_delta;
-            roninGetMouseRenderPosition(engine, &mx, &my);
-            roninGetMouseWheelDelta(engine, NULL, &wheel_delta);
-            bool menu_clicked = roninIsMouseButtonPressed(engine, SDL_BUTTON_LEFT);
-            bool mouse_down = roninIsMouseButtonDown(engine, SDL_BUTTON_LEFT);
-
-            RoninFogConfiguration fog = roninGetFogConfiguration(engine);
-            bool vsync_enabled = roninIsVerticalSyncEnabled(engine);
-            bool threaded_enabled = roninIsMultithreadingEnabled(engine);
-
-            MenuData menu_data;
-            menu_data.backface_cull = &console.backface_cull;
-            menu_data.frustum_cull = &frustum_culling;
-            menu_data.wireframe = &console.wireframe;
-            menu_data.debug_info = &console.show_debug;
-            menu_data.draw_aabb = &debug_aabb;
-            menu_data.debug_rays = &console.debug_rays;
-            menu_data.debug_tiles = &console.debug_tiles;
-            menu_data.fog_end = &fog.endDistance;
-            menu_data.vsync = &vsync_enabled;
-            menu_data.threaded = &threaded_enabled;
-            menu_data.resolution_index = &resolution_index;
-
-            bool old_vsync = vsync_enabled;
-            bool old_threaded = threaded_enabled;
-            int action = hud_draw_pause_menu(engine, mx, my, menu_clicked, mouse_down, wheel_delta, &menu_state, &menu_data);
-
-            if (old_vsync != vsync_enabled)
-                roninSetVerticalSyncEnabled(engine, vsync_enabled);
-            if (old_threaded != threaded_enabled)
-                roninSetMultithreadingEnabled(engine, threaded_enabled);
-            roninSetFogConfiguration(engine, fog);
-
-            if (action == 1) // Resume
-            {
-                game_set_state(&game_state, GAME_STATE_PLAYING);
-                roninSetRelativeMouseModeEnabled(engine, true);
-                menu_state = MENU_MAIN;
-                LOG_INFO("Resumed");
-            }
-            else if (action == 2) // Console
-            {
-                game_set_state(&game_state, GAME_STATE_CONSOLE);
-                menu_state = MENU_MAIN;
-                LOG_INFO("Console opened from pause");
-            }
-            else if (action == 3) // Quit
-            {
-                roninRequestWindowClose(engine);
-            }
-        }
-        else if (game_state == GAME_STATE_CONSOLE)
-        {
-            console_draw(engine, &console);
-        }
-
-        roninPresentFrame(engine);
-
-        if (old_res_index != resolution_index)
-        {
-            static const int res_table[][2] = {{320, 240}, {640, 480}, {800, 600}};
-            if (!roninSetRenderResolution(engine,
-                                       res_table[resolution_index][0],
-                                       res_table[resolution_index][1]))
-                resolution_index = old_res_index;
+            demo->projectiles[i] = (Projectile){
+                .position = vec3_add(ray.origin, vec3_mul(ray.direction, 0.5f)),
+                .direction = ray.direction,
+                .lifetime = PROJECTILE_LIFETIME,
+                .active = true};
+            LOG_INFO("Projectile fired");
+            break;
         }
     }
 
+    show_interaction_ray(demo, ray);
+    demo->shoot_requested = false;
+}
+
+static void update_entity_selection(DemoState *demo, Ray ray)
+{
+    if (!demo->select_requested)
+        return;
+
+    demo->commands.selected_entity = demo->hovered_entity;
+    int slot = demo_get_entity_slot(&demo->commands, demo->hovered_entity);
+    if (slot >= 0)
+    {
+        LOG_INFO("Selected entity %d", slot);
+        console_log(&demo->console, "Selected entity %d", slot);
+    }
+
+    show_interaction_ray(demo, ray);
+    demo->select_requested = false;
+}
+
+static void update_demo(DemoState *demo, float delta_time)
+{
+    if (demo->mode != GAME_STATE_PLAYING)
+    {
+        demo->hovered_entity = RONIN_INVALID_ENTITY_ID;
+        return;
+    }
+
+    update_player_movement(demo->engine, delta_time);
+    roninUpdateScene(demo->engine, delta_time);
+    update_projectiles(demo, delta_time);
+    if (demo->debug_ray_timer > 0)
+        demo->debug_ray_timer -= delta_time;
+
+    Ray ray = roninGetCameraCenterRay(demo->engine);
+    demo->hovered_entity = roninCastRay(demo->engine, ray, NULL);
+    if (demo->shoot_requested)
+        fire_projectile(demo, ray);
+    update_entity_selection(demo, ray);
+}
+
+static void draw_projectiles(const DemoState *demo)
+{
+    RoninEngine *engine = demo->engine;
+    int width, height;
+    roninGetRenderResolution(engine, &width, &height);
+    for (int i = 0; i < MAX_PROJECTILES; i++)
+    {
+        const Projectile *projectile = &demo->projectiles[i];
+        if (!projectile->active)
+            continue;
+
+        roninDrawBoundingBox(engine, projectile_bounds(projectile->position), COLOR_PROJECTILE);
+
+        // Keep the projectile visible at a distance with a small screen-space dot.
+        Vec2 screen;
+        if (roninProjectWorldPositionToScreen(engine, projectile->position, &screen) &&
+            screen.x > -2.0f && screen.x < width + 1.0f &&
+            screen.y > -2.0f && screen.y < height + 1.0f)
+        {
+            int x = (int)screen.x;
+            int y = (int)screen.y;
+            roninDrawFilledRectangle(engine, x - 1, y - 1, 3, 3, 0xFFFF0000);
+        }
+    }
+}
+
+static void draw_debug_overlays(const DemoState *demo)
+{
+    RoninEngine *engine = demo->engine;
+    if (demo->console.debug_tiles)
+        roninDrawWorkerTiles(engine);
+
+    if (demo->debug_aabb)
+    {
+        int count = roninGetCameraColliderCount(engine);
+        for (int i = 0; i < count; i++)
+        {
+            AABB bounds;
+            if (roninGetCameraColliderBounds(engine, i, &bounds))
+                roninDrawBoundingBox(engine, bounds, COLOR_DEBUG_AABB);
+        }
+    }
+
+    roninDrawEntityBoundingBox(engine, demo->hovered_entity, COLOR_HOVER_AABB);
+    if (demo->commands.selected_entity != demo->hovered_entity)
+        roninDrawEntityBoundingBox(engine, demo->commands.selected_entity, COLOR_SELECT_AABB);
+
+    for (int i = 0; i < demo->commands.entity_slot_count; i++)
+    {
+        const DemoEntity *entity = &demo->commands.entities[i];
+        if (entity->hit_timer > 0)
+            roninDrawEntityBoundingBox(engine, entity->id, COLOR_HIT_FLASH);
+    }
+
+    draw_projectiles(demo);
+    if (demo->console.debug_rays && demo->debug_ray_timer > 0)
+        roninDraw3DLine(engine, demo->debug_ray_start, demo->debug_ray_end, COLOR_DEBUG_RAY);
+}
+
+static void draw_application_interface(DemoState *demo)
+{
+    RoninEngine *engine = demo->engine;
+    roninDrawCrosshair(engine, 0xFFFFFFFF);
+    if (demo->console.show_debug)
+    {
+        roninDrawFramesPerSecond(engine);
+        roninDrawRenderingStatistics(engine, demo->commands.entity_slot_count);
+    }
+
+    if (demo->mode == GAME_STATE_CONSOLE)
+    {
+        console_draw(engine, &demo->console);
+        return;
+    }
+    if (demo->mode != GAME_STATE_PAUSED)
+        return;
+
+    int mouse_x, mouse_y;
+    float wheel_delta;
+    roninGetMouseRenderPosition(engine, &mouse_x, &mouse_y);
+    roninGetMouseWheelDelta(engine, NULL, &wheel_delta);
+    bool clicked = roninIsMouseButtonPressed(engine, SDL_BUTTON_LEFT);
+    bool held = roninIsMouseButtonDown(engine, SDL_BUTTON_LEFT);
+
+    RoninFogConfiguration fog = roninGetFogConfiguration(engine);
+    bool old_vsync = roninIsVerticalSyncEnabled(engine);
+    bool old_threaded = roninIsMultithreadingEnabled(engine);
+    bool vsync_enabled = old_vsync;
+    bool threaded_enabled = old_threaded;
+    MenuData menu_data = {
+        .backface_cull = &demo->console.backface_cull,
+        .frustum_cull = &demo->frustum_culling,
+        .wireframe = &demo->console.wireframe,
+        .debug_info = &demo->console.show_debug,
+        .draw_aabb = &demo->debug_aabb,
+        .debug_rays = &demo->console.debug_rays,
+        .debug_tiles = &demo->console.debug_tiles,
+        .fog_end = &fog.endDistance,
+        .vsync = &vsync_enabled,
+        .threaded = &threaded_enabled,
+        .resolution_index = &demo->resolution_index};
+
+    MenuAction action = draw_pause_menu(demo, mouse_x, mouse_y, clicked, held, wheel_delta, &menu_data);
+    if (old_vsync != vsync_enabled)
+        roninSetVerticalSyncEnabled(engine, vsync_enabled);
+    if (old_threaded != threaded_enabled)
+        roninSetMultithreadingEnabled(engine, threaded_enabled);
+    roninSetFogConfiguration(engine, fog);
+
+    switch (action)
+    {
+    case MENU_RESUME:
+        resume_playing(demo);
+        break;
+    case MENU_OPEN_CONSOLE:
+        set_demo_mode(demo, GAME_STATE_CONSOLE);
+        demo->menu = MENU_MAIN;
+        LOG_INFO("Console opened from pause");
+        break;
+    case MENU_QUIT:
+        roninRequestWindowClose(engine);
+        break;
+    case MENU_NO_ACTION:
+        break;
+    }
+}
+
+static void render_demo(DemoState *demo)
+{
+    RoninEngine *engine = demo->engine;
+    roninSetFrustumCullingEnabled(engine, demo->frustum_culling);
+    roninSetBackfaceCullingEnabled(engine, demo->console.backface_cull);
+    roninSetWireframeEnabled(engine, demo->console.wireframe);
+    roninRenderScene(engine);
+    draw_debug_overlays(demo);
+    draw_application_interface(demo);
+}
+
+static void apply_menu_resolution(DemoState *demo, int previous_index)
+{
+    if (demo->resolution_index == previous_index)
+        return;
+
+    static const int resolutions[][2] = {{320, 240}, {640, 480}, {800, 600}};
+    const int *size = resolutions[demo->resolution_index];
+    if (!roninSetRenderResolution(demo->engine, size[0], size[1]))
+        demo->resolution_index = previous_index;
+}
+
+int main(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+
+    RoninEngineConfiguration config = roninGetDefaultEngineConfiguration();
+    config.windowTitle = "Software Renderer";
+    RoninEngine *engine = roninCreateEngine(&config);
+    if (!engine)
+        return 1;
+
+    DemoState demo = {.engine = engine, .resolution_index = 1, .frustum_culling = true};
+    if (!create_demo_scene(&demo))
+    {
+        roninDestroyEngine(engine);
+        return 1;
+    }
+
+    set_demo_mode(&demo, GAME_STATE_PLAYING);
+    console_init(&demo.console);
+    console_log(&demo.console, "Engine console ready. Type 'help'.");
+    roninSetRelativeMouseModeEnabled(engine, true);
+    LOG_INFO("Entering main loop (WASD + Mouse, ESC=Pause, ~=Console)");
+
+    int exit_status = 0;
+    while (roninIsWindowOpen(engine))
+    {
+        roninBeginFrame(engine);
+        process_demo_input(&demo);
+        if (!roninIsWindowOpen(engine))
+            break;
+
+        update_demo(&demo, roninGetFrameDeltaTime(engine));
+        int previous_resolution = demo.resolution_index;
+        render_demo(&demo);
+        if (!roninPresentFrame(engine))
+        {
+            exit_status = 1;
+            break;
+        }
+        apply_menu_resolution(&demo, previous_resolution);
+    }
+
     LOG_INFO("Shutting down...");
-
-    free(cmd_ctx.current_map_path);
+    free(demo.commands.current_map_path);
     roninDestroyEngine(engine);
-
     LOG_INFO("Goodbye!");
-    return 0;
+    return exit_status;
 }
