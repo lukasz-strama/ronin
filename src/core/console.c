@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <limits.h>
+#include <inttypes.h>
+#include <math.h>
 
 // Console overlay dimensions (in render-space pixels)
 #define CON_MARGIN_X 6
@@ -315,6 +317,353 @@ static bool parse_dimension(const char *token, int *dimension)
     return true;
 }
 
+static bool parse_decimal(const char *token, uint64_t max, uint64_t *output)
+{
+    if (*token < '0' || *token > '9')
+        return false;
+
+    char *end;
+    errno = 0;
+    uintmax_t value = strtoumax(token, &end, 10);
+    if (errno || *end || value > max)
+        return false;
+
+    *output = (uint64_t)value;
+    return true;
+}
+
+static bool parse_finite_float(const char *token, float *output)
+{
+    char *end;
+    errno = 0;
+    float value = strtof(token, &end);
+    if (end == token || *end || errno || !isfinite(value))
+        return false;
+
+    *output = value;
+    return true;
+}
+
+static bool parse_vector(char *const *tokens, Vec3 *output)
+{
+    return parse_finite_float(tokens[0], &output->x) &&
+           parse_finite_float(tokens[1], &output->y) &&
+           parse_finite_float(tokens[2], &output->z);
+}
+
+static bool parse_rgb(char *const *tokens, uint32_t *output)
+{
+    uint64_t r, g, b;
+    if (!parse_decimal(tokens[0], 255, &r) || !parse_decimal(tokens[1], 255, &g) ||
+        !parse_decimal(tokens[2], 255, &b))
+        return false;
+
+    *output = 0xFF000000u | (uint32_t)(r << 16 | g << 8 | b);
+    return true;
+}
+
+static void log_rgb(Console *con, uint32_t color)
+{
+    console_log(con, "Color RGB: %u %u %u", (unsigned)((color >> 16) & 255),
+                (unsigned)((color >> 8) & 255), (unsigned)(color & 255));
+}
+
+static const char *const shading_names[] = {"unlit", "flat", "gouraud", "phong"};
+
+static void command_shading(Console *con, RoninEngine *engine, int count, char *const *args)
+{
+    if (count == 0)
+    {
+        console_log(con, "Shading: %s", shading_names[roninGetShadingMode(engine)]);
+        return;
+    }
+    if (count == 1)
+    {
+        for (int mode = RONIN_SHADING_UNLIT; mode <= RONIN_SHADING_PHONG; mode++)
+        {
+            if (strcmp(args[0], shading_names[mode]) == 0)
+            {
+                roninSetShadingMode(engine, (RoninShadingMode)mode);
+                console_log(con, "Shading: %s", shading_names[mode]);
+                return;
+            }
+        }
+    }
+    console_log(con, "Usage: shading [unlit|flat|gouraud|phong]");
+}
+
+static void command_ambient(Console *con, RoninEngine *engine, int count, char *const *args)
+{
+    if (count == 0)
+    {
+        console_log(con, "Ambient intensity: %.4g", roninGetAmbientLightIntensity(engine));
+        log_rgb(con, roninGetAmbientLightColor(engine));
+    }
+    else if (count == 2 && strcmp(args[0], "intensity") == 0)
+    {
+        float intensity;
+        if (parse_finite_float(args[1], &intensity) && roninSetAmbientLightIntensity(engine, intensity))
+            console_log(con, "Ambient intensity: %.4g", intensity);
+        else
+            console_log(con, "Ambient intensity must be in [0, 1000]");
+    }
+    else if (count == 4 && strcmp(args[0], "color") == 0)
+    {
+        uint32_t color;
+        if (parse_rgb(args + 1, &color))
+        {
+            roninSetAmbientLightColor(engine, color);
+            log_rgb(con, color);
+        }
+        else
+            console_log(con, "RGB channels must be integers in [0, 255]");
+    }
+    else
+        console_log(con, "Usage: ambient [intensity <value>|color <r> <g> <b>]");
+}
+
+static const char *light_type_name(RoninLightType type)
+{
+    switch (type)
+    {
+    case RONIN_LIGHT_DIRECTIONAL: return "directional";
+    case RONIN_LIGHT_POINT: return "point";
+    case RONIN_LIGHT_SPOT: return "spot";
+    }
+    return "unknown";
+}
+
+static void command_light_info(Console *con, const RoninEngine *engine, RoninLightId id)
+{
+    RoninLightType type;
+    if (!roninGetLightType(engine, id, &type))
+        return;
+
+    console_log(con, "Light %" PRIu64 " %s (%s)", id, light_type_name(type),
+                roninIsLightEnabled(engine, id) ? "enabled" : "disabled");
+    uint32_t color;
+    if (roninGetLightColor(engine, id, &color))
+        log_rgb(con, color);
+    float value;
+    if (roninGetLightIntensity(engine, id, &value))
+        console_log(con, "Intensity: %.4g", value);
+    if (roninGetLightRange(engine, id, &value))
+        console_log(con, "Range: %.4g world units", value);
+    Vec3 vector;
+    if (roninGetLightPosition(engine, id, &vector))
+        console_log(con, "Position: %.4g %.4g %.4g", vector.x, vector.y, vector.z);
+    if (roninGetLightSourceDirection(engine, id, &vector))
+        console_log(con, "Ray direction: %.4g %.4g %.4g", vector.x, vector.y, vector.z);
+    float inner, outer;
+    if (roninGetSpotLightConeAngles(engine, id, &inner, &outer))
+        console_log(con, "Inner/outer half-angles: %.4g / %.4g degrees",
+                    inner * (180.0f / 3.14159265f), outer * (180.0f / 3.14159265f));
+}
+
+static void command_light_add(Console *con, RoninEngine *engine, int count, char *const *args)
+{
+    Vec3 position, direction;
+    RoninLightId id = RONIN_INVALID_LIGHT_ID;
+
+    if (count == 5 && strcmp(args[1], "directional") == 0 && parse_vector(args + 2, &direction))
+        id = roninCreateDirectionalLight(engine, direction);
+    else if (count == 5 && strcmp(args[1], "point") == 0 && parse_vector(args + 2, &position))
+        id = roninCreatePointLight(engine, position);
+    else if (count == 8 && strcmp(args[1], "spot") == 0 && parse_vector(args + 2, &position) &&
+             parse_vector(args + 5, &direction))
+        id = roninCreateSpotLight(engine, position, direction);
+    else
+    {
+        console_log(con, "Usage: light add directional dx dy dz | point x y z");
+        console_log(con, "       light add spot x y z dx dy dz");
+        return;
+    }
+
+    if (id == RONIN_INVALID_LIGHT_ID)
+        console_log(con, "Could not create light: invalid direction or pool full");
+    else
+        console_log(con, "Created %s light %" PRIu64, args[1], id);
+}
+
+static void command_light_clear(RoninEngine *engine, bool reset)
+{
+    RoninLightId default_light = roninGetDefaultDirectionalLight(engine);
+    for (int i = roninGetLightCount(engine) - 1; i >= 0; i--)
+    {
+        RoninLightId id = roninGetLightIdAtIndex(engine, i);
+        if (id != default_light)
+            roninDestroyLight(engine, id);
+    }
+
+    roninSetLightEnabled(engine, default_light, reset);
+    roninSetAmbientLightIntensity(engine, reset ? 0.15f : 0.0f);
+    if (reset)
+    {
+        roninSetAmbientLightColor(engine, 0xFFFFFFFFu);
+        roninSetLightColor(engine, default_light, 0xFFFFFFFFu);
+        roninSetLightIntensity(engine, default_light, 0.85f);
+        roninSetLightDirection(engine, (Vec3){0.5f, 1.0f, -0.5f});
+        roninSetShadingMode(engine, RONIN_SHADING_FLAT);
+    }
+}
+
+static bool command_light_change(RoninEngine *engine, RoninLightId id, int count, char *const *args)
+{
+    const char *operation = args[0];
+    if (count == 5 && strcmp(operation, "color") == 0)
+    {
+        uint32_t color;
+        return parse_rgb(args + 2, &color) && roninSetLightColor(engine, id, color);
+    }
+
+    Vec3 vector;
+    if (count == 5 && parse_vector(args + 2, &vector))
+    {
+        if (strcmp(operation, "position") == 0)
+            return roninSetLightPosition(engine, id, vector);
+        if (strcmp(operation, "move") == 0)
+            return roninMoveLight(engine, id, vector);
+        if (strcmp(operation, "direction") == 0)
+            return roninSetLightSourceDirection(engine, id, vector);
+    }
+
+    if (count == 3 && strcmp(operation, "enable") == 0)
+    {
+        uint64_t enabled;
+        return parse_decimal(args[2], 1, &enabled) && roninSetLightEnabled(engine, id, enabled != 0);
+    }
+
+    float value;
+    if (count == 3 && parse_finite_float(args[2], &value))
+    {
+        if (strcmp(operation, "intensity") == 0)
+            return roninSetLightIntensity(engine, id, value);
+        if (strcmp(operation, "range") == 0)
+            return roninSetLightRange(engine, id, value);
+    }
+
+    float inner, outer;
+    if (count == 4 && strcmp(operation, "cone") == 0 &&
+        parse_finite_float(args[2], &inner) && parse_finite_float(args[3], &outer))
+        return roninSetSpotLightConeAngles(engine, id, inner * (3.14159265f / 180.0f),
+                                          outer * (3.14159265f / 180.0f));
+
+    return false;
+}
+
+static void command_light_help(Console *con)
+{
+    console_log(con, " light add directional dx dy dz | point x y z");
+    console_log(con, " light add spot x y z dx dy dz");
+    console_log(con, " light position|move|direction <id> x y z");
+    console_log(con, " light color <id> r g b");
+    console_log(con, " light intensity|range <id> <value>");
+    console_log(con, " light cone <id> <inner-deg> <outer-deg>");
+    console_log(con, " light enable <id> <0|1>");
+    console_log(con, " light list | info <id> | remove <id>");
+    console_log(con, " light clear - remove added lights, sun/ambient off");
+    console_log(con, " light reset - remove added lights, restore defaults");
+}
+
+static void command_light(Console *con, RoninEngine *engine, int count, char *const *args)
+{
+    if (count == 0)
+    {
+        command_light_help(con);
+        return;
+    }
+
+    const char *operation = args[0];
+    if (strcmp(operation, "add") == 0)
+    {
+        command_light_add(con, engine, count, args);
+        return;
+    }
+    if (count == 1 && strcmp(operation, "list") == 0)
+    {
+        for (int i = 0; i < roninGetLightCount(engine); i++)
+        {
+            RoninLightId id = roninGetLightIdAtIndex(engine, i);
+            RoninLightType type;
+            if (roninGetLightType(engine, id, &type))
+                console_log(con, "%" PRIu64 " %s (%s)", id, light_type_name(type),
+                            roninIsLightEnabled(engine, id) ? "enabled" : "disabled");
+        }
+        return;
+    }
+    if (count == 1 && (strcmp(operation, "clear") == 0 || strcmp(operation, "reset") == 0))
+    {
+        bool reset = strcmp(operation, "reset") == 0;
+        command_light_clear(engine, reset);
+        console_log(con, "%s", reset ? "Default lighting restored" : "Added lights removed, sun and ambient off");
+        return;
+    }
+
+    RoninLightId id;
+    if (count < 2 || !parse_decimal(args[1], UINT64_MAX, &id) || !roninIsLightValid(engine, id))
+        console_log(con, "Invalid or missing light ID. See 'light' for usage.");
+    else if (count == 2 && strcmp(operation, "info") == 0)
+        command_light_info(con, engine, id);
+    else if (count == 2 && strcmp(operation, "remove") == 0)
+    {
+        if (roninDestroyLight(engine, id))
+            console_log(con, "Removed light %" PRIu64, id);
+        else
+            console_log(con, "Default light cannot be removed. Use light enable.");
+    }
+    else if (command_light_change(engine, id, count, args))
+        console_log(con, "Updated light %" PRIu64, id);
+    else
+        console_log(con, "Invalid light arguments or unsupported property.");
+}
+
+static void command_material(Console *con, const CommandContext *ctx, int count, char *const *args)
+{
+    bool info = count == 2 && strcmp(args[0], "info") == 0;
+    bool specular = count == 3 && strcmp(args[0], "specular") == 0;
+    bool shininess = count == 3 && strcmp(args[0], "shininess") == 0;
+    if (!info && !specular && !shininess)
+    {
+        console_log(con, "Usage: material info <slot|sel>");
+        console_log(con, "       material specular|shininess <slot|sel> <value>");
+        return;
+    }
+
+    uint64_t slot;
+    RoninEntityId entity = RONIN_INVALID_ENTITY_ID;
+    if (strcmp(args[1], "sel") == 0 || strcmp(args[1], "selected") == 0)
+        entity = ctx->selected_entity;
+    else if (parse_decimal(args[1], DEMO_ENTITY_SLOT_LIMIT - 1, &slot) &&
+             slot < (uint64_t)ctx->entity_slot_count)
+        entity = ctx->entities[slot].id;
+
+    RoninEngine *engine = ctx->engine;
+    if (!roninIsEntityValid(engine, entity))
+    {
+        console_log(con, "Invalid entity slot or selection: %s", args[1]);
+        return;
+    }
+
+    float value;
+    if (info)
+    {
+        if (roninGetEntitySpecularStrength(engine, entity, &value))
+            console_log(con, "Specular override: %.4g", value);
+        else
+            console_log(con, "Specular: model material (default 0)");
+        if (roninGetEntityShininess(engine, entity, &value))
+            console_log(con, "Shininess override: %.4g", value);
+        else
+            console_log(con, "Shininess: model material (default 32)");
+    }
+    else if (parse_finite_float(args[2], &value) &&
+             (specular ? roninSetEntitySpecularStrength(engine, entity, value) :
+                         roninSetEntityShininess(engine, entity, value)))
+        console_log(con, "%s override set to %.4g", args[0], value);
+    else
+        console_log(con, "%s must be in [0, %d]", args[0], specular ? 1 : 1000);
+}
+
 // Tokenize input and dispatch commands
 void console_execute(Console *con, CommandContext *ctx)
 {
@@ -333,10 +682,10 @@ void console_execute(Console *con, CommandContext *ctx)
     LOG_INFO("Console command: %s", cmd);
 
     // Tokenize (space-separated)
-    char *tokens[8] = {0};
+    char *tokens[10] = {0};
     int ntokens = 0;
     char *tok = strtok(cmd, " \t");
-    while (tok && ntokens < 8)
+    while (tok && ntokens < (int)(sizeof(tokens) / sizeof(tokens[0])))
     {
         tokens[ntokens++] = tok;
         tok = strtok(NULL, " \t");
@@ -363,6 +712,10 @@ void console_execute(Console *con, CommandContext *ctx)
         console_log(con, " fog_dist <st> <en> - fog distance");
         console_log(con, " fog_color <hex>    - fog color");
         console_log(con, " skybox <top> <bot> - skybox colors");
+        console_log(con, " shading            - query/set shading mode");
+        console_log(con, " ambient            - query/set ambient light");
+        console_log(con, " light              - list lighting command usage");
+        console_log(con, " material           - specular and shininess");
         console_log(con, " vsync <0/1>        - vsync");
         console_log(con, " simd <0/1>         - (experimental)");
         console_log(con, " threads <0/1>      - multithreading");
@@ -379,6 +732,14 @@ void console_execute(Console *con, CommandContext *ctx)
         console_log(con, " resume             - back to game");
         console_log(con, " quit               - exit");
     }
+    else if (strcmp(tokens[0], "shading") == 0)
+        command_shading(con, ctx->engine, ntokens - 1, tokens + 1);
+    else if (strcmp(tokens[0], "ambient") == 0)
+        command_ambient(con, ctx->engine, ntokens - 1, tokens + 1);
+    else if (strcmp(tokens[0], "light") == 0)
+        command_light(con, ctx->engine, ntokens - 1, tokens + 1);
+    else if (strcmp(tokens[0], "material") == 0)
+        command_material(con, ctx, ntokens - 1, tokens + 1);
     // --- quit ---
     else if (strcmp(tokens[0], "quit") == 0 || strcmp(tokens[0], "exit") == 0)
     {
