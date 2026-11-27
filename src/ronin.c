@@ -15,6 +15,7 @@
 #include <string.h>
 
 #define PI 3.14159265358979323846f
+#define CAMERA_NEAR_PLANE 0.1f
 
 struct RoninModel
 {
@@ -61,6 +62,7 @@ struct RoninEngine
     uint64_t previous_frame_counter;
     uint64_t counter_frequency;
     float frame_delta_time;
+    float smoothed_fps;
     bool keys_down[SDL_NUM_SCANCODES];
     bool keys_pressed[SDL_NUM_SCANCODES];
     bool keys_released[SDL_NUM_SCANCODES];
@@ -96,7 +98,7 @@ static bool calculate_projection(float field_of_view, int width, int height, Mat
     if (!(field_of_view > 0.0f && field_of_view < PI))
         return false;
 
-    Mat4 candidate = mat4_perspective(field_of_view, (float)width / height, 0.1f, 10000.0f);
+    Mat4 candidate = mat4_perspective(field_of_view, (float)width / height, CAMERA_NEAR_PLANE, 10000.0f);
     if (!isfinite(candidate.m[0][0]) || !isfinite(candidate.m[1][1]))
         return false;
 
@@ -234,6 +236,7 @@ RoninEngine *roninCreateEngine(const RoninEngineConfiguration *configuration)
     engine->counter_frequency = SDL_GetPerformanceFrequency();
     engine->vertical_sync = configuration->verticalSyncEnabled;
     engine->window_open = true;
+    engine->smoothed_fps = -1.0f;
     SDL_GetMouseState(&engine->mouse_x, &engine->mouse_y);
     return engine;
 
@@ -1154,6 +1157,12 @@ bool roninAddCameraCollider(RoninEngine *engine, AABB bounds)
     return true;
 }
 
+bool roninAddCameraColliderFromEntity(RoninEngine *engine, RoninEntityId entity)
+{
+    AABB bounds;
+    return roninGetEntityBounds(engine, entity, &bounds) && roninAddCameraCollider(engine, bounds);
+}
+
 void roninClearCameraColliders(RoninEngine *engine)
 {
     engine->camera.collider_count = 0;
@@ -1211,6 +1220,30 @@ Scene *roninGetScene(RoninEngine *engine)
 Mat4 roninGetViewProjectionMatrix(RoninEngine *engine)
 {
     return mat4_mul(engine->projection, camera_get_view_matrix(&engine->camera));
+}
+
+Ray roninGetCameraCenterRay(RoninEngine *engine)
+{
+    int x, y;
+    roninGetRenderCenter(engine, &x, &y);
+    return roninGetScreenRay(engine, x, y);
+}
+
+bool roninProjectWorldPositionToScreen(RoninEngine *engine, Vec3 position, Vec2 *screenPosition)
+{
+    if (!screenPosition || !finite_vector(position))
+        return false;
+
+    Vec4 clip = mat4_mul_vec4(roninGetViewProjectionMatrix(engine), vec4_from_vec3(position, 1.0f));
+    if (!isfinite(clip.w) || clip.w <= CAMERA_NEAR_PLANE)
+        return false;
+
+    Vec2 screen = render_project_vertex(clip).screen;
+    if (!isfinite(screen.x) || !isfinite(screen.y))
+        return false;
+
+    *screenPosition = screen;
+    return true;
 }
 
 Ray roninGetScreenRay(RoninEngine *engine, int x, int y)
@@ -1471,14 +1504,29 @@ void roninSetFrustumCullingEnabled(RoninEngine *engine, bool enabled)
     engine->frustum_culling = enabled;
 }
 
+bool roninIsFrustumCullingEnabled(const RoninEngine *engine)
+{
+    return engine->frustum_culling;
+}
+
 void roninSetBackfaceCullingEnabled(RoninEngine *engine, bool enabled)
 {
     engine->backface_culling = enabled;
 }
 
+bool roninIsBackfaceCullingEnabled(const RoninEngine *engine)
+{
+    return engine->backface_culling;
+}
+
 void roninSetWireframeEnabled(RoninEngine *engine, bool enabled)
 {
     engine->wireframe = enabled;
+}
+
+bool roninIsWireframeEnabled(const RoninEngine *engine)
+{
+    return engine->wireframe;
 }
 
 bool roninSetLightDirection(RoninEngine *engine, Vec3 direction)
@@ -1500,6 +1548,12 @@ bool roninSetSIMDEnabled(RoninEngine *engine, bool enabled)
 #endif
     render_set_simd(enabled);
     return true;
+}
+
+bool roninIsSIMDEnabled(const RoninEngine *engine)
+{
+    (void)engine;
+    return render_get_simd();
 }
 
 bool roninSetMultithreadingEnabled(RoninEngine *engine, bool enabled)
@@ -1749,4 +1803,72 @@ void roninDrawBoundingBox(RoninEngine *engine, AABB bounds, uint32_t color)
 {
     if (engine->has_rendered_frame && finite_vector(bounds.min) && finite_vector(bounds.max))
         render_draw_aabb(bounds, roninGetViewProjectionMatrix(engine), color);
+}
+
+
+void roninDrawEntityBoundingBox(RoninEngine *engine, RoninEntityId entity, uint32_t color)
+{
+    AABB bounds;
+    if (roninGetEntityBounds(engine, entity, &bounds))
+        roninDrawBoundingBox(engine, bounds, color);
+}
+
+void roninDrawWorkerTiles(RoninEngine *engine)
+{
+    if (engine->has_rendered_frame && roninIsMultithreadingEnabled(engine))
+        render_draw_tile_debug();
+}
+
+void roninDrawFramesPerSecond(RoninEngine *engine)
+{
+    if (!engine->has_rendered_frame)
+        return;
+
+    float delta_time = roninGetFrameDeltaTime(engine);
+    float fps = delta_time > 0.0001f ? 1.0f / delta_time : 0.0f;
+    engine->smoothed_fps = engine->smoothed_fps < 0.0f ?
+        fps : engine->smoothed_fps * 0.95f + fps * 0.05f;
+
+    char label[16];
+    snprintf(label, sizeof(label), "FPS:%4.0f", engine->smoothed_fps);
+    int width;
+    roninMeasureText(engine, label, &width, NULL);
+    roninDrawFilledRectangle(engine, 2, 2, width + 4, FONT_GLYPH_H + 4, 0xFF0A0A0A);
+    roninDrawText(engine, label, 5, 5, 0xFF000000);
+    roninDrawText(engine, label, 4, 4, 0xFF00FF00);
+}
+
+void roninDrawRenderingStatistics(RoninEngine *engine, int totalEntities)
+{
+    if (!engine->has_rendered_frame || totalEntities < 0)
+        return;
+
+    const RenderStats *stats = &engine->statistics;
+    char labels[4][32];
+    int rows = stats->chunks_total > 0 ? 4 : 3;
+    snprintf(labels[0], sizeof(labels[0]), "ENT:%d/%d", totalEntities - stats->entities_culled, totalEntities);
+    snprintf(labels[1], sizeof(labels[1]), "TRI:%d BF:%d", stats->triangles_drawn, stats->backface_culled);
+    snprintf(labels[2], sizeof(labels[2]), "CL:%d skip", stats->clip_trivial);
+    if (rows == 4)
+        snprintf(labels[3], sizeof(labels[3]), "CHK:%d/%d", stats->chunks_total - stats->chunks_culled,
+                 stats->chunks_total);
+
+    int text_width = 0;
+    for (int row = 0; row < rows; row++)
+    {
+        int width;
+        roninMeasureText(engine, labels[row], &width, NULL);
+        if (width > text_width)
+            text_width = width;
+    }
+
+    int x = RENDER_WIDTH - text_width - 6;
+    int row_height = FONT_GLYPH_H + 2;
+    roninDrawFilledRectangle(engine, x - 2, 2, text_width + 4, row_height * rows + 4, 0xFF0A0A0A);
+    for (int row = 0; row < rows; row++)
+    {
+        int y = 4 + row * row_height;
+        roninDrawText(engine, labels[row], x + 1, y + 1, 0xFF000000);
+        roninDrawText(engine, labels[row], x, y, row == 3 ? 0xFF88FF88 : 0xFF00CCFF);
+    }
 }

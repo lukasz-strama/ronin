@@ -55,6 +55,7 @@ ProjectedVertex render_project_vertex(Vec4 v);
 uint32_t render_shade_color(uint32_t base_color, float intensity);
 
 void render_set_simd(bool enabled);
+bool render_get_simd(void);
 
 void render_set_threaded(bool enabled);
 bool render_get_threaded(void);

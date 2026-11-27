@@ -499,6 +499,15 @@ void render_set_simd(bool enabled)
     LOG_INFO("SIMD Rasterizer: %s", enabled ? "ON" : "OFF");
 }
 
+bool render_get_simd(void)
+{
+#ifdef USE_SIMD
+    return g_simd_enabled;
+#else
+    return false;
+#endif
+}
+
 static uint32_t shade_texel(const RenderCmd *cmd, float u, float v, float w)
 {
     uint32_t color = texture_sample(cmd->tex, u, v);

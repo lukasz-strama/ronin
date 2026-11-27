@@ -67,33 +67,6 @@ static int measure_text_width(const RoninEngine *engine, const char *text)
     return width;
 }
 
-static void hud_draw_fps(RoninEngine *engine, float dt)
-{
-    static float smoothed_fps = -1.0f;
-
-    float fps = (dt > 0.0001f) ? 1.0f / dt : 0.0f;
-    if (smoothed_fps < 0.0f)
-    {
-        smoothed_fps = fps;
-    }
-    else
-    {
-        smoothed_fps = smoothed_fps * 0.95f + fps * 0.05f;
-    }
-
-    char buf[16];
-    snprintf(buf, sizeof(buf), "FPS:%4.0f", smoothed_fps);
-
-    int text_w = measure_text_width(engine, buf);
-
-    // Dark background for readability
-    roninDrawFilledRectangle(engine, 2, 2, text_w + 4, HUD_GLYPH_HEIGHT + 4, 0xFF0A0A0A);
-
-    // Drop shadow + text
-    roninDrawText(engine, buf, 5, 5, 0xFF000000);
-    roninDrawText(engine, buf, 4, 4, 0xFF00FF00);
-}
-
 static bool hud_button(RoninEngine *engine, int x, int y, int w, int h, const char *text, int mx, int my, bool clicked)
 {
     bool hover = (mx >= x && mx < x + w && my >= y && my < y + h);
@@ -446,67 +419,6 @@ static int hud_draw_pause_menu(RoninEngine *engine, int mx, int my, bool clicked
     }
 
     return 0;
-}
-
-static void hud_draw_cull_stats(RoninEngine *engine, const RenderStats *stats, int total_entities)
-{
-    // Line 1: visible entities
-    char buf1[32];
-    int visible = total_entities - stats->entities_culled;
-    snprintf(buf1, sizeof(buf1), "ENT:%d/%d", visible, total_entities);
-
-    // Line 2: triangles drawn / backface-culled
-    char buf2[32];
-    snprintf(buf2, sizeof(buf2), "TRI:%d BF:%d", stats->triangles_drawn, stats->backface_culled);
-
-    // Line 3: clip-skipped triangles (trivially accepted)
-    char buf3[32];
-    snprintf(buf3, sizeof(buf3), "CL:%d skip", stats->clip_trivial);
-
-    // Line 4: chunk stats (only shown when chunks are active)
-    char buf4[32];
-    int num_lines = 3;
-    if (stats->chunks_total > 0)
-    {
-        int ch_visible = stats->chunks_total - stats->chunks_culled;
-        snprintf(buf4, sizeof(buf4), "CHK:%d/%d", ch_visible, stats->chunks_total);
-        num_lines = 4;
-    }
-
-    int len1 = measure_text_width(engine, buf1);
-    int len2 = measure_text_width(engine, buf2);
-    int len3 = measure_text_width(engine, buf3);
-    int text_w = len1 > len2 ? len1 : len2;
-    if (len3 > text_w)
-        text_w = len3;
-    if (num_lines == 4)
-    {
-        int len4 = measure_text_width(engine, buf4);
-        if (len4 > text_w)
-            text_w = len4;
-    }
-    int render_width;
-    roninGetRenderResolution(engine, &render_width, NULL);
-    int x = render_width - text_w - 6;
-    int y = 2;
-    int line_h = HUD_GLYPH_HEIGHT + 2;
-
-    roninDrawFilledRectangle(engine, x - 2, y, text_w + 4, line_h * num_lines + 4, 0xFF0A0A0A);
-
-    roninDrawText(engine, buf1, x + 1, y + 3, 0xFF000000);
-    roninDrawText(engine, buf1, x, y + 2, 0xFF00CCFF);
-
-    roninDrawText(engine, buf2, x + 1, y + 3 + line_h, 0xFF000000);
-    roninDrawText(engine, buf2, x, y + 2 + line_h, 0xFF00CCFF);
-
-    roninDrawText(engine, buf3, x + 1, y + 3 + line_h * 2, 0xFF000000);
-    roninDrawText(engine, buf3, x, y + 2 + line_h * 2, 0xFF00CCFF);
-
-    if (num_lines == 4)
-    {
-        roninDrawText(engine, buf4, x + 1, y + 3 + line_h * 3, 0xFF000000);
-        roninDrawText(engine, buf4, x, y + 2 + line_h * 3, 0xFF88FF88);
-    }
 }
 
 static void game_set_state(GameState *state, GameState next_state) {
@@ -919,7 +831,6 @@ int main(int argc, char *argv[])
         roninSetBackfaceCullingEnabled(engine, console.backface_cull);
         roninSetWireframeEnabled(engine, console.wireframe);
         roninRenderScene(engine);
-        RenderStats render_stats = roninGetRenderingStatistics(engine);
         if (roninIsMultithreadingEnabled(engine) && console.debug_tiles)
             render_draw_tile_debug();
 
@@ -986,8 +897,8 @@ int main(int argc, char *argv[])
         roninDrawCrosshair(engine, 0xFFFFFFFF);
         if (console.show_debug)
         {
-            hud_draw_fps(engine, dt);
-            hud_draw_cull_stats(engine, &render_stats, cmd_ctx.entity_slot_count);
+            roninDrawFramesPerSecond(engine);
+            roninDrawRenderingStatistics(engine, cmd_ctx.entity_slot_count);
         }
 
         int old_res_index = resolution_index;

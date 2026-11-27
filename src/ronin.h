@@ -198,6 +198,9 @@ bool roninGetLevelPlayerStart(const RoninEngine *engine, const RoninLevel *level
 // Add physics and interactions
 // Manual AABBs affect horizontal movement. Clearing them leaves the world grid intact.
 bool roninAddCameraCollider(RoninEngine *engine, AABB bounds);
+// Adds a static snapshot of the entity's current bounds. Later movement or destruction
+// does not change the collider. Returns false for an invalid entity or a failed addition.
+bool roninAddCameraColliderFromEntity(RoninEngine *engine, RoninEntityId entity);
 void roninClearCameraColliders(RoninEngine *engine);
 int roninGetCameraColliderCount(const RoninEngine *engine);
 bool roninGetCameraColliderBounds(const RoninEngine *engine, int index, AABB *bounds);
@@ -214,6 +217,7 @@ bool roninSetEntityPickable(RoninEngine *engine, RoninEntityId entity, bool pick
 bool roninIsEntityPickable(const RoninEngine *engine, RoninEntityId entity);
 // Screen coordinates are framebuffer pixels from the top-left. Ray casts test pickable
 // entity bounds. Distance, if supplied, is in world units and written only on a hit.
+Ray roninGetCameraCenterRay(RoninEngine *engine);
 Ray roninGetScreenRay(RoninEngine *engine, int x, int y);
 RoninEntityId roninCastRay(const RoninEngine *engine, Ray ray, float *distance);
 
@@ -238,11 +242,15 @@ bool roninSetFogConfiguration(RoninEngine *engine, RoninFogConfiguration configu
 RoninFogConfiguration roninGetFogConfiguration(const RoninEngine *engine);
 void roninSetSkyboxColors(RoninEngine *engine, uint32_t topColor, uint32_t bottomColor);
 void roninSetFrustumCullingEnabled(RoninEngine *engine, bool enabled);
+bool roninIsFrustumCullingEnabled(const RoninEngine *engine);
 void roninSetBackfaceCullingEnabled(RoninEngine *engine, bool enabled);
+bool roninIsBackfaceCullingEnabled(const RoninEngine *engine);
 void roninSetWireframeEnabled(RoninEngine *engine, bool enabled);
+bool roninIsWireframeEnabled(const RoninEngine *engine);
 // SIMD and multithreading are independent. Enabling an unavailable mode returns false.
 // A partially created worker pool remains usable. Query the resulting count after a failure.
 bool roninSetSIMDEnabled(RoninEngine *engine, bool enabled);
+bool roninIsSIMDEnabled(const RoninEngine *engine);
 bool roninSetMultithreadingEnabled(RoninEngine *engine, bool enabled);
 bool roninIsMultithreadingEnabled(const RoninEngine *engine);
 bool roninSetWorkerThreadCount(RoninEngine *engine, int count);
@@ -251,9 +259,22 @@ int roninGetWorkerThreadCount(const RoninEngine *engine);
 // Inspect and debug
 // Statistics describe the most recent RenderScene.
 RenderStats roninGetRenderingStatistics(const RoninEngine *engine);
+// Draw the smoothed frame rate in the upper-left corner after RenderScene.
+void roninDrawFramesPerSecond(RoninEngine *engine);
+// Draw statistics in the upper-right corner. Supply the entity total for the display,
+// typically roninGetEntityCount(engine).
+void roninDrawRenderingStatistics(RoninEngine *engine, int totalEntities);
+// Projects to top-left framebuffer pixels, which may fall outside the viewport.
+// Returns false for NULL output, a point at or before the near plane, or a nonfinite
+// result. On failure the output is unchanged.
+bool roninProjectWorldPositionToScreen(RoninEngine *engine, Vec3 position, Vec2 *screenPosition);
 // Debug overlays use world coordinates and the current camera projection.
 void roninDraw3DLine(RoninEngine *engine, Vec3 start, Vec3 end, uint32_t color);
 void roninDrawBoundingBox(RoninEngine *engine, AABB bounds, uint32_t color);
+// Ignores invalid entity IDs.
+void roninDrawEntityBoundingBox(RoninEngine *engine, RoninEntityId entity, uint32_t color);
+// Overlays the last available worker tile assignments when multithreading is enabled.
+void roninDrawWorkerTiles(RoninEngine *engine);
 
 // Release your resources
 bool roninDestroyEntity(RoninEngine *engine, RoninEntityId entity);
