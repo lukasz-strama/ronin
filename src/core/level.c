@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 
 static void trim_line(char *line)
 {
@@ -23,7 +24,7 @@ int level_parse(const char *path, LevelData *data)
     }
 
     memset(data, 0, sizeof(LevelData));
-    char line[512];
+    char line[8192];
 
     while (fgets(line, sizeof(line), fp))
     {
@@ -34,13 +35,18 @@ int level_parse(const char *path, LevelData *data)
             continue;
 
         char keyword[32];
-        if (sscanf(line, "%31s", keyword) != 1)
+        int offset;
+        if (sscanf(line, "%31s %n", keyword, &offset) != 1)
             continue;
 
         if (strcmp(keyword, "mesh") == 0)
         {
-            if (sscanf(line, "mesh %255s", data->mesh_path) == 1)
+            const char *args = line + offset;
+            const char *end = *args == '"' ? strchr(++args, '"') : args + strcspn(args, " \t");
+            if (end && end > args && (size_t)(end - args) < sizeof(data->mesh_path))
             {
+                memcpy(data->mesh_path, args, (size_t)(end - args));
+                data->mesh_path[end - args] = '\0';
                 data->has_mesh = true;
                 LOG_INFO("Level mesh: %s", data->mesh_path);
             }
@@ -54,12 +60,35 @@ int level_parse(const char *path, LevelData *data)
             }
 
             EntityDef *def = &data->entities[data->entity_count];
-            int n = sscanf(line, "entity %31s %f %f %f %f",
-                           def->type, &def->x, &def->y, &def->z, &def->rot_y);
-            if (n >= 4)
+            *def = (EntityDef){0};
+            int suffix = 0;
+            int n = sscanf(line + offset, "%31s %f %f %f %f %n",
+                           def->type, &def->x, &def->y, &def->z, &def->rot_y, &suffix);
+            if (n >= 4 && isfinite(def->x) && isfinite(def->y) &&
+                isfinite(def->z) && isfinite(def->rot_y))
             {
-                if (n == 4)
-                    def->rot_y = 0.0f;
+                if (suffix && strncmp(line + offset + suffix, "properties ", 11) == 0)
+                {
+                    char pickable, world_texture;
+                    if (sscanf(line + offset + suffix + 11, "%f %f %f %f %f %f %c %c %f %f",
+                               &def->rot_x, &def->rot_z, &def->speed_x, &def->speed_y,
+                               &def->speed_z, &def->scale, &pickable, &world_texture,
+                               &def->specular, &def->shininess) != 10 ||
+                        !isfinite(def->rot_x) || !isfinite(def->rot_z) ||
+                        !isfinite(def->speed_x) || !isfinite(def->speed_y) || !isfinite(def->speed_z) ||
+                        !isfinite(def->scale) || def->scale <= 0 ||
+                        !(def->specular == -1 || (def->specular >= 0 && def->specular <= 1)) ||
+                        !(def->shininess == -1 || (def->shininess >= 0 && def->shininess <= 1000)) ||
+                        (pickable != '0' && pickable != '1') || (world_texture != '0' && world_texture != '1'))
+                    {
+                        LOG_ERROR("Invalid entity properties in %s", path);
+                        fclose(fp);
+                        return 1;
+                    }
+                    def->has_properties = true;
+                    def->pickable = pickable == '1';
+                    def->world_texture = world_texture == '1';
+                }
                 data->entity_count++;
                 LOG_INFO("Entity def: %s at (%.1f, %.1f, %.1f)",
                          def->type, def->x, def->y, def->z);
@@ -72,10 +101,11 @@ int level_parse(const char *path, LevelData *data)
                 continue;
 
             EntityDef *def = &data->entities[data->entity_count];
-            strcpy(def->type, "player_start");
-            int n = sscanf(line, "player_start %f %f %f %f",
+            *def = (EntityDef){.type = "player_start"};
+            int n = sscanf(line + offset, "%f %f %f %f",
                            &def->x, &def->y, &def->z, &def->rot_y);
-            if (n >= 3)
+            if (n >= 3 && isfinite(def->x) && isfinite(def->y) &&
+                isfinite(def->z) && isfinite(def->rot_y))
             {
                 if (n == 3)
                     def->rot_y = 0.0f;

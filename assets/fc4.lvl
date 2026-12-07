@@ -1,13 +1,20 @@
 # Level saved by engine
+scene_snapshot 1
 
-mesh assets/fc4.obj
+mesh "/home/lukasz/Projects/engine/assets/fc4.obj"
 
-# Camera format: player_start <x> <y> <z> <yaw>
-player_start  36.29  44.38  -18.67   226.66
+# Camera: player_start position and yaw (degrees), then pitch and FOV (radians), speed and collision
+player_start 29.7772808 34.901001 5.08909512 -182.317123
+camera_settings 0.140000135 1.04719758 20 1
 
-# Entity format: entity <type> <x> <y> <z> <rot_y>
-entity teapot  30.00  40.00  -30.00   1048.2
-entity teapot  25.09  38.21  -21.27   435.5
+# Entity: type, position, yaw; properties: pitch, roll (degrees), angular speed (rad/s),
+# scale, pickable, world UVs, specular and shininess (-1 inherits the model material)
+entity teapot 30.026001 35.7173309 0.162458897 294.421417 properties 0 0 0 0.800000012 0 0.400000006 1 0 -1 -1
 
-# A warm directional sun. XYZ points from the map toward the sun.
-entity light_sun  -0.4  1.0  -0.4
+fog 1 50 500 ff808080
+skybox ff202050 ff808080
+
+lighting 1 ffffffff 0.150000006
+# Light: type (directional=0 point=1 spot=2), enabled, ARGB, intensity, position,
+# ray direction, range, inner and outer cone half-angles (radians). Default light first.
+light_source 0 1 fffff0ff 0.5 0 0 0 -0.408248276 -0.816496551 0.408248276 0 0 0

@@ -1,5 +1,6 @@
 #include "core/console.h"
 #include "core/log.h"
+#include "core/level.h"
 #include "core/threads.h"
 
 #include <stdio.h>
@@ -287,10 +288,15 @@ static void clear_demo_level(CommandContext *ctx)
     ctx->current_level_path = NULL;
 }
 
-static void clear_level_sun(CommandContext *ctx)
+static void clear_level_lights(CommandContext *ctx)
 {
     roninDestroyLight(ctx->engine, ctx->level_sun);
     ctx->level_sun = RONIN_INVALID_LIGHT_ID;
+    for (int i = 0; i < RENDER_MAX_LIGHTS - 1; i++)
+    {
+        roninDestroyLight(ctx->engine, ctx->level_lights[i]);
+        ctx->level_lights[i] = RONIN_INVALID_LIGHT_ID;
+    }
 }
 
 int load_demo_map(const char *path, CommandContext *ctx)
@@ -306,7 +312,7 @@ int load_demo_map(const char *path, CommandContext *ctx)
         return 1;
     }
 
-    clear_level_sun(ctx);
+    clear_level_lights(ctx);
     clear_demo_level(ctx);
     RoninEntityId entity;
     while ((entity = roninGetEntityIdAtIndex(ctx->engine, 0)))
@@ -356,9 +362,178 @@ static void spawn_level_sun(CommandContext *ctx, Vec3 toward_sun)
     ctx->level_sun = sun;
 }
 
+typedef struct
+{
+    bool snapshot, has_camera, has_lighting, has_fog, has_sky;
+    float pitch, fov, speed;
+    unsigned collision, shading;
+    uint32_t ambient_color, sky_top, sky_bottom;
+    float ambient;
+    RoninFogConfiguration fog;
+    int light_count;
+    RenderLight lights[RENDER_MAX_LIGHTS];
+} DemoLevelSettings;
+
+static bool read_demo_level_settings(const char *path, DemoLevelSettings *settings)
+{
+    FILE *file = fopen(path, "r");
+    if (!file)
+        return false;
+
+    char line[8192], key[32], extra;
+    bool valid = true;
+    while (valid && fgets(line, sizeof(line), file))
+    {
+        int offset;
+        if (sscanf(line, "%31s %n", key, &offset) != 1)
+            continue;
+        const char *args = line + offset;
+        if (strcmp(key, "scene_snapshot") == 0)
+        {
+            char version;
+            valid = sscanf(args, "%c %c", &version, &extra) == 1 && version == '1';
+            settings->snapshot = valid;
+        }
+        else if (strcmp(key, "camera_settings") == 0)
+        {
+            valid = sscanf(args, "%f %f %f %1u %c", &settings->pitch, &settings->fov,
+                           &settings->speed, &settings->collision, &extra) == 4 &&
+                    isfinite(settings->pitch) && settings->fov > 0 && settings->fov < 3.14159265f &&
+                    isfinite(settings->speed) && settings->speed > 0 && settings->collision <= 1;
+            settings->has_camera = true;
+        }
+        else if (strcmp(key, "lighting") == 0)
+        {
+            valid = sscanf(args, "%1u %8" SCNx32 " %f %c", &settings->shading,
+                           &settings->ambient_color, &settings->ambient, &extra) == 3 &&
+                    settings->shading <= RONIN_SHADING_PHONG &&
+                    settings->ambient >= 0 && settings->ambient <= RENDER_MAX_LIGHT_INTENSITY;
+            settings->has_lighting = true;
+        }
+        else if (strcmp(key, "light_source") == 0)
+        {
+            if (settings->light_count == RENDER_MAX_LIGHTS)
+            {
+                valid = false;
+                break;
+            }
+            RenderLight *light = &settings->lights[settings->light_count++];
+            unsigned type, enabled;
+            valid = sscanf(args, "%1u %1u %8" SCNx32 " %f %f %f %f %f %f %f %f %f %f %c",
+                           &type, &enabled, &light->color, &light->intensity,
+                           &light->position.x, &light->position.y, &light->position.z,
+                           &light->direction.x, &light->direction.y, &light->direction.z,
+                           &light->range, &light->inner_angle, &light->outer_angle, &extra) == 13 &&
+                    type <= RONIN_LIGHT_SPOT && enabled <= 1 &&
+                    light->intensity >= 0 && light->intensity <= RENDER_MAX_LIGHT_INTENSITY &&
+                    isfinite(light->position.x) && isfinite(light->position.y) && isfinite(light->position.z) &&
+                    isfinite(light->direction.x) && isfinite(light->direction.y) && isfinite(light->direction.z) &&
+                    (type == RONIN_LIGHT_POINT || light->direction.x || light->direction.y || light->direction.z) &&
+                    (type == RONIN_LIGHT_DIRECTIONAL || (isfinite(light->range) && light->range > 0)) &&
+                    (type != RONIN_LIGHT_SPOT || (light->inner_angle >= 0 &&
+                     light->inner_angle < light->outer_angle && light->outer_angle <= 3.14159265f / 2 &&
+                     cosf(light->inner_angle) > cosf(light->outer_angle)));
+            if (valid)
+            {
+                light->type = (RenderLightType)type;
+                light->enabled = enabled != 0;
+            }
+        }
+        else if (strcmp(key, "fog") == 0)
+        {
+            unsigned enabled;
+            valid = sscanf(args, "%1u %f %f %8" SCNx32 " %c", &enabled, &settings->fog.startDistance,
+                           &settings->fog.endDistance, &settings->fog.color, &extra) == 4 &&
+                    enabled <= 1 && isfinite(settings->fog.startDistance) &&
+                    isfinite(settings->fog.endDistance) &&
+                    settings->fog.endDistance > settings->fog.startDistance;
+            settings->fog.enabled = valid && enabled != 0;
+            settings->has_fog = true;
+        }
+        else if (strcmp(key, "skybox") == 0)
+        {
+            valid = sscanf(args, "%8" SCNx32 " %8" SCNx32 " %c", &settings->sky_top,
+                           &settings->sky_bottom, &extra) == 2;
+            settings->has_sky = true;
+        }
+    }
+
+    valid = valid && !ferror(file);
+    fclose(file);
+    if (settings->has_lighting)
+        valid = valid && settings->light_count > 0 && settings->lights[0].type == RENDER_LIGHT_DIRECTIONAL;
+    else
+        valid = valid && settings->light_count == 0;
+    if (!valid)
+        LOG_ERROR("Invalid demo settings in level: %s", path);
+    return valid;
+}
+
+static bool apply_demo_level_settings(CommandContext *ctx, const DemoLevelSettings *settings)
+{
+    RoninEngine *engine = ctx->engine;
+    if (settings->has_camera)
+    {
+        float yaw;
+        roninGetCameraOrientation(engine, &yaw, NULL);
+        if (!roninSetCameraOrientation(engine, yaw, settings->pitch) ||
+            !roninSetCameraFieldOfView(engine, settings->fov) ||
+            !roninSetCameraFlySpeed(engine, settings->speed))
+            return false;
+        roninSetCameraCollisionEnabled(engine, settings->collision != 0);
+    }
+    if (settings->has_fog)
+        roninSetFogConfiguration(engine, settings->fog);
+    if (settings->has_sky)
+        roninSetSkyboxColors(engine, settings->sky_top, settings->sky_bottom);
+    if (!settings->has_lighting)
+        return true;
+
+    RoninLightId default_light = roninGetDefaultDirectionalLight(engine);
+    while (roninGetLightCount(engine) > 1)
+        if (!roninDestroyLight(engine, roninGetLightIdAtIndex(engine, 1)))
+            return false;
+    roninSetShadingMode(engine, (RoninShadingMode)settings->shading);
+    roninSetAmbientLightColor(engine, settings->ambient_color);
+    roninSetAmbientLightIntensity(engine, settings->ambient);
+    for (int i = 0; i < settings->light_count; i++)
+    {
+        const RenderLight *light = &settings->lights[i];
+        RoninLightId id = default_light;
+        if (i > 0)
+        {
+            switch (light->type)
+            {
+            case RENDER_LIGHT_DIRECTIONAL:
+                id = roninCreateDirectionalLight(engine, light->direction);
+                break;
+            case RENDER_LIGHT_POINT:
+                id = roninCreatePointLight(engine, light->position);
+                break;
+            case RENDER_LIGHT_SPOT:
+                id = roninCreateSpotLight(engine, light->position, light->direction);
+                break;
+            }
+            ctx->level_lights[i - 1] = id;
+        }
+        if (!roninSetLightColor(engine, id, light->color) ||
+            !roninSetLightIntensity(engine, id, light->intensity) ||
+            !roninSetLightEnabled(engine, id, light->enabled) ||
+            (i == 0 && !roninSetLightSourceDirection(engine, id, light->direction)) ||
+            (light->type != RENDER_LIGHT_DIRECTIONAL && !roninSetLightRange(engine, id, light->range)) ||
+            (light->type == RENDER_LIGHT_SPOT &&
+             !roninSetSpotLightConeAngles(engine, id, light->inner_angle, light->outer_angle)))
+            return false;
+    }
+    return true;
+}
+
 int load_demo_level(const char *path, CommandContext *ctx)
 {
     RoninEngine *engine = ctx->engine;
+    DemoLevelSettings settings = {0};
+    if (!read_demo_level_settings(path, &settings))
+        return 1;
     RoninLevel *level = roninLoadLevelFromFile(engine, path);
     if (!level)
         return 1;
@@ -383,16 +558,22 @@ int load_demo_level(const char *path, CommandContext *ctx)
     }
     else
     {
-        clear_level_sun(ctx);
-        // Keep static scenery when the level supplies only entity definitions.
+        clear_level_lights(ctx);
+        if (settings.snapshot && ctx->current_map_path)
+        {
+            roninUnloadWorldGeometry(engine);
+            free(ctx->current_map_path);
+            ctx->current_map_path = NULL;
+            ctx->first_entity_slot = 0;
+        }
+        // Legacy files without a mesh retain the current static scenery.
         int slots = ctx->entity_slot_count;
         for (int i = 0; i < slots; i++)
         {
             RoninEntityId entity = ctx->entities[i].id;
-            if (roninIsEntityPickable(engine, entity))
+            if (settings.snapshot || ctx->entities[i].level_type || roninIsEntityPickable(engine, entity))
                 demo_remove_entity(ctx, entity);
         }
-        ctx->entity_slot_count = slots;
         ctx->selected_entity = RONIN_INVALID_ENTITY_ID;
     }
 
@@ -412,17 +593,76 @@ int load_demo_level(const char *path, CommandContext *ctx)
         RoninLevelEntityDefinition definition;
         if (!roninGetLevelEntityDefinition(engine, level, i, &definition))
             continue;
-        if (strcmp(definition.type, "teapot") == 0)
-            spawn_demo_entity(ctx, ctx->teapot, definition.position, 0.4f, "teapot");
-        else if (strcmp(definition.type, "cube") == 0)
-            spawn_demo_entity(ctx, ctx->cube, definition.position, 1.0f, "cube");
+        bool teapot = strcmp(definition.type, "teapot") == 0;
+        bool floor_tile = strcmp(definition.type, "floor_tile") == 0;
+        if (teapot || floor_tile || strcmp(definition.type, "cube") == 0)
+        {
+            float scale = definition.hasProperties ? definition.scale : teapot ? 0.4f : 1.0f;
+            RoninEntityId entity;
+            if (floor_tile)
+            {
+                entity = roninCreateEntityFromModel(engine, ctx->floor_tile, definition.position, scale);
+                if (!demo_track_entity(ctx, entity, NULL))
+                    entity = RONIN_INVALID_ENTITY_ID;
+                if (entity)
+                {
+                    roninSetEntityTexture(engine, entity, ctx->floor_texture, 0.5f);
+                    roninSetEntityWorldSpaceTextureEnabled(engine, entity, true);
+                    roninSetEntityPickable(engine, entity, false);
+                }
+            }
+            else
+                entity = spawn_demo_entity(ctx, teapot ? ctx->teapot : ctx->cube, definition.position,
+                                           scale, teapot ? "teapot" : "cube");
+            if (!entity)
+            {
+                LOG_ERROR("Could not spawn level entity %s", definition.type);
+                roninUnloadLevel(engine, level);
+                free(level_path);
+                return 1;
+            }
+            roninSetEntityRotation(engine, entity, definition.rotation);
+            if (definition.hasProperties)
+            {
+                roninSetEntityRotationSpeed(engine, entity, definition.rotationSpeed);
+                roninSetEntityPickable(engine, entity, definition.pickable);
+                if (!teapot)
+                    roninSetEntityWorldSpaceTextureEnabled(engine, entity, definition.worldSpaceTexture);
+                if (definition.specularStrength >= 0)
+                    roninSetEntitySpecularStrength(engine, entity, definition.specularStrength);
+                if (definition.shininess >= 0)
+                    roninSetEntityShininess(engine, entity, definition.shininess);
+            }
+            demo_refresh_entity_collider(ctx, entity);
+        }
         else if (strcmp(definition.type, "light_sun") == 0)
-            spawn_level_sun(ctx, definition.position);
+        {
+            if (!settings.has_lighting)
+                spawn_level_sun(ctx, definition.position);
+        }
         else if (strcmp(definition.type, "light_point") == 0)
-            LOG_INFO("Light point at (%.1f, %.1f, %.1f) - not implemented yet",
-                     definition.position.x, definition.position.y, definition.position.z);
+        {
+            if (!settings.has_lighting)
+            {
+                int slot = 0;
+                while (slot < RENDER_MAX_LIGHTS - 1 && ctx->level_lights[slot])
+                    slot++;
+                if (slot < RENDER_MAX_LIGHTS - 1)
+                    ctx->level_lights[slot] = roninCreatePointLight(engine, definition.position);
+                if (slot == RENDER_MAX_LIGHTS - 1 || !ctx->level_lights[slot])
+                    LOG_WARN("Could not create level point light");
+            }
+        }
         else
             LOG_WARN("Unknown entity type: %s", definition.type);
+    }
+
+    if (!apply_demo_level_settings(ctx, &settings))
+    {
+        LOG_ERROR("Could not apply demo settings from %s", path);
+        roninUnloadLevel(engine, level);
+        free(level_path);
+        return 1;
     }
 
     clear_demo_level(ctx);
@@ -434,51 +674,96 @@ int load_demo_level(const char *path, CommandContext *ctx)
 
 int save_demo_level(const char *path, const CommandContext *ctx)
 {
+    char *map_path = ctx->current_map_path ? realpath(ctx->current_map_path, NULL) : NULL;
+    if (ctx->current_map_path && (!map_path || strlen(map_path) >= LEVEL_MESH_PATH_MAX ||
+                                  strpbrk(map_path, "\"\r\n")))
+    {
+        LOG_ERROR("Cannot save the current map path");
+        free(map_path);
+        return 1;
+    }
+
     FILE *fp = fopen(path, "w");
     if (!fp)
     {
         LOG_ERROR("Failed to open file for writing: %s", path);
+        free(map_path);
         return 1;
     }
 
-    fprintf(fp, "# Level saved by engine\n\n");
-    if (ctx->current_map_path)
-        fprintf(fp, "mesh %s\n\n", ctx->current_map_path);
+    RoninEngine *engine = ctx->engine;
+    fprintf(fp, "# Level saved by engine\nscene_snapshot 1\n\n");
+    if (map_path)
+        fprintf(fp, "mesh \"%s\"\n\n", map_path);
+    free(map_path);
 
-    Vec3 camera_position = roninGetCameraPosition(ctx->engine);
-    float yaw;
-    roninGetCameraOrientation(ctx->engine, &yaw, NULL);
-    fprintf(fp, "# Camera format: player_start <x> <y> <z> <yaw>\n");
-    fprintf(fp, "player_start  %.2f  %.2f  %.2f   %.2f\n\n",
-            camera_position.x, camera_position.y, camera_position.z,
-            yaw * (180.0f / 3.14159265f));
-    fprintf(fp, "# Entity format: entity <type> <x> <y> <z> <rot_y>\n");
+    Vec3 camera_position = roninGetCameraPosition(engine);
+    float yaw, pitch;
+    roninGetCameraOrientation(engine, &yaw, &pitch);
+    fprintf(fp, "# Camera: player_start position and yaw (degrees), then pitch and FOV (radians), speed and collision\n");
+    fprintf(fp, "player_start %.9g %.9g %.9g %.9g\n",
+            camera_position.x, camera_position.y, camera_position.z, yaw * DEGREES_PER_RADIAN);
+    fprintf(fp, "camera_settings %.9g %.9g %.9g %d\n\n", pitch,
+            roninGetCameraFieldOfView(engine), roninGetCameraFlySpeed(engine),
+            roninIsCameraCollisionEnabled(engine));
+    fprintf(fp, "# Entity: type, position, yaw; properties: pitch, roll (degrees), angular speed (rad/s),\n"
+                "# scale, pickable, world UVs, specular and shininess (-1 inherits the model material)\n");
 
     int saved = 0;
     for (int i = 0; i < ctx->entity_slot_count; i++)
     {
         const DemoEntity *entity = &ctx->entities[i];
-        Vec3 position, rotation;
-        if (entity->level_type && roninIsEntityPickable(ctx->engine, entity->id) &&
-            roninGetEntityPosition(ctx->engine, entity->id, &position) &&
-            roninGetEntityRotation(ctx->engine, entity->id, &rotation))
-        {
-            fprintf(fp, "entity %s  %.2f  %.2f  %.2f   %.1f\n",
-                    entity->level_type, position.x, position.y, position.z,
-                    rotation.y * (180.0f / 3.14159265f));
-            saved++;
-        }
-    }
+        Vec3 position, rotation, speed;
+        float scale, specular = -1, shininess = -1;
+        if (!roninGetEntityPosition(engine, entity->id, &position) ||
+            !roninGetEntityRotation(engine, entity->id, &rotation) ||
+            !roninGetEntityRotationSpeed(engine, entity->id, &speed) ||
+            !roninGetEntityScale(engine, entity->id, &scale))
+            continue;
 
-    Vec3 ray_direction;
-    if (roninGetLightSourceDirection(ctx->engine, ctx->level_sun, &ray_direction))
-    {
-        fprintf(fp, "entity light_sun  %.6g  %.6g  %.6g\n",
-                -ray_direction.x, -ray_direction.y, -ray_direction.z);
+        roninGetEntitySpecularStrength(engine, entity->id, &specular);
+        roninGetEntityShininess(engine, entity->id, &shininess);
+        fprintf(fp, "entity %s %.9g %.9g %.9g %.9g properties %.9g %.9g %.9g %.9g %.9g %.9g %d %d %.9g %.9g\n",
+                entity->level_type ? entity->level_type : "floor_tile",
+                position.x, position.y, position.z, rotation.y * DEGREES_PER_RADIAN,
+                rotation.x * DEGREES_PER_RADIAN, rotation.z * DEGREES_PER_RADIAN, speed.x, speed.y, speed.z,
+                scale, roninIsEntityPickable(engine, entity->id),
+                roninIsEntityWorldSpaceTextureEnabled(engine, entity->id), specular, shininess);
         saved++;
     }
 
-    if (fclose(fp) != 0)
+    RoninFogConfiguration fog = roninGetFogConfiguration(engine);
+    uint32_t top, bottom;
+    render_get_skybox(&top, &bottom);
+    fprintf(fp, "\nfog %d %.9g %.9g %08" PRIx32 "\nskybox %08" PRIx32 " %08" PRIx32 "\n",
+            fog.enabled, fog.startDistance, fog.endDistance, fog.color, top, bottom);
+    fprintf(fp, "\nlighting %u %08" PRIx32 " %.9g\n", (unsigned)roninGetShadingMode(engine),
+            roninGetAmbientLightColor(engine), roninGetAmbientLightIntensity(engine));
+    fprintf(fp, "# Light: type (directional=0 point=1 spot=2), enabled, ARGB, intensity, position,\n"
+                "# ray direction, range, inner and outer cone half-angles (radians). Default light first.\n");
+    int lights = roninGetLightCount(engine);
+    for (int i = 0; i < lights; i++)
+    {
+        RoninLightId id = roninGetLightIdAtIndex(engine, i);
+        RoninLightType type;
+        uint32_t color;
+        float intensity, range = 0, inner = 0, outer = 0;
+        Vec3 position = {0}, direction = {0};
+        roninGetLightType(engine, id, &type);
+        roninGetLightColor(engine, id, &color);
+        roninGetLightIntensity(engine, id, &intensity);
+        roninGetLightPosition(engine, id, &position);
+        roninGetLightSourceDirection(engine, id, &direction);
+        roninGetLightRange(engine, id, &range);
+        roninGetSpotLightConeAngles(engine, id, &inner, &outer);
+        fprintf(fp, "light_source %u %d %08" PRIx32 " %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",
+                (unsigned)type, roninIsLightEnabled(engine, id), color, intensity,
+                position.x, position.y, position.z, direction.x, direction.y, direction.z,
+                range, inner, outer);
+    }
+
+    bool failed = ferror(fp);
+    if (fclose(fp) != 0 || failed)
         return 1;
     LOG_INFO("Level saved: %s (%d entities)", path, saved);
     return 0;

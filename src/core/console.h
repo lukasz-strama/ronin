@@ -57,6 +57,8 @@ typedef struct
     RoninEngine *engine;
     const RoninModel *teapot;
     const RoninModel *cube;
+    const RoninModel *floor_tile;
+    const RoninTexture *floor_texture;
     DemoEntity entities[DEMO_ENTITY_SLOT_LIMIT];
     int entity_slot_count;
     int first_entity_slot;
@@ -64,6 +66,7 @@ typedef struct
     char *current_level_path;
     RoninLevel *current_level;
     RoninLightId level_sun;
+    RoninLightId level_lights[RENDER_MAX_LIGHTS - 1];
     GameState *state;
     RoninEntityId selected_entity;
     bool *debug_aabb;

@@ -170,6 +170,7 @@ RoninTexture *roninCreateCheckerboardTexture(RoninEngine *engine, int size, int 
 bool roninSetEntityTexture(RoninEngine *engine, RoninEntityId entity,
                            const RoninTexture *texture, float textureCoordinateScale);
 // For procedural meshes, choose world XZ projection or the model's own UVs.
+bool roninIsEntityWorldSpaceTextureEnabled(const RoninEngine *engine, RoninEntityId entity);
 bool roninSetEntityWorldSpaceTextureEnabled(RoninEngine *engine, RoninEntityId entity, bool enabled);
 
 // Replace the static OBJ world and its collision data. Failure retains the current world.
@@ -193,6 +194,12 @@ typedef struct
     const char *type;
     Vec3 position;
     float yaw; // Radians.
+    bool hasProperties; // Extended transform, material and entity flags are present.
+    Vec3 rotation; // Radians.
+    Vec3 rotationSpeed; // Radians per second.
+    float scale;
+    float specularStrength, shininess; // -1 preserves the model's material defaults.
+    bool pickable, worldSpaceTexture;
 } RoninLevelEntityDefinition;
 
 // Parse .lvl metadata without changing the world, scene or camera. NULL reports failure.

@@ -551,6 +551,7 @@ static bool create_demo_scene(DemoState *demo)
 
     demo->commands = (CommandContext){
         .engine = engine, .teapot = teapot, .cube = cube,
+        .floor_tile = plane, .floor_texture = floor_texture,
         .state = &demo->mode, .debug_aabb = &demo->debug_aabb};
 
     float floor_half = FLOOR_TOTAL_SIZE / 2.0f;

@@ -1015,6 +1015,13 @@ bool roninSetEntityTexture(RoninEngine *engine, RoninEntityId entity, const Roni
     return true;
 }
 
+bool roninIsEntityWorldSpaceTextureEnabled(const RoninEngine *engine, RoninEntityId entity)
+{
+    int index = entity_index(&engine->scene, entity);
+    return index >= 0 && engine->scene.entities[index].type == ENTITY_MESH &&
+           engine->scene.entities[index].world_space_texture;
+}
+
 bool roninSetEntityWorldSpaceTextureEnabled(RoninEngine *engine, RoninEntityId entity, bool enabled)
 {
     int index = entity_index(&engine->scene, entity);
@@ -1409,7 +1416,19 @@ bool roninGetLevelEntityDefinition(const RoninEngine *engine, const RoninLevel *
         if (strcmp(entity->type, "player_start") != 0 && index-- == 0)
         {
             *definition = (RoninLevelEntityDefinition){
-                entity->type, {entity->x, entity->y, entity->z}, entity->rot_y * (PI / 180.0f)};
+                .type = entity->type,
+                .position = {entity->x, entity->y, entity->z},
+                .yaw = entity->rot_y * (PI / 180.0f),
+                .hasProperties = entity->has_properties,
+                .rotation = {entity->rot_x * (PI / 180.0f), entity->rot_y * (PI / 180.0f),
+                             entity->rot_z * (PI / 180.0f)},
+                .rotationSpeed = {entity->speed_x, entity->speed_y, entity->speed_z},
+                .scale = entity->scale,
+                .specularStrength = entity->specular,
+                .shininess = entity->shininess,
+                .pickable = entity->pickable,
+                .worldSpaceTexture = entity->world_texture,
+            };
             return true;
         }
     }
