@@ -2,6 +2,7 @@
 #include "core/log.h"
 #include <string.h>
 #include <float.h>
+#include <math.h>
 
 static uint32_t s_transform_gen = 0;
 static uint64_t s_last_entity_id;
@@ -134,7 +135,7 @@ static Mat4 entity_model_matrix(const Entity *ent)
 }
 
 // Compute world-space bounding sphere center and scaled radius for an entity
-static void entity_bounding_sphere(const Entity *ent, Vec3 *center_out, float *radius_out)
+static void entity_bounding_sphere(const Entity *ent, Mat4 model, Vec3 *center_out, float *radius_out)
 {
     AABB local;
     float local_radius;
@@ -150,8 +151,8 @@ static void entity_bounding_sphere(const Entity *ent, Vec3 *center_out, float *r
     }
 
     Vec3 local_center = vec3_mul(vec3_add(local.min, local.max), 0.5f);
-    *center_out = vec3_add(ent->position, vec3_mul(local_center, ent->scale));
-    *radius_out = local_radius * ent->scale;
+    *center_out = vec3_from_vec4(mat4_mul_vec4(model, vec4_from_vec3(local_center, 1.0f)));
+    *radius_out = local_radius * fabsf(ent->scale);
 }
 
 static RenderMaterial entity_material(const Entity *ent, RenderMaterial material)
@@ -378,20 +379,20 @@ void scene_render(Scene *scene, Mat4 vp, Vec3 camera_pos, Vec3 light_dir,
         if (ent->chunked)
             continue;
 
+        Mat4 model = entity_model_matrix(ent);
+
         // Frustum culling via bounding sphere
         if (frustum)
         {
             Vec3 sphere_center;
             float sphere_radius;
-            entity_bounding_sphere(ent, &sphere_center, &sphere_radius);
+            entity_bounding_sphere(ent, model, &sphere_center, &sphere_radius);
             if (!frustum_test_sphere(frustum, sphere_center, sphere_radius))
             {
                 culled++;
                 continue;
             }
         }
-
-        Mat4 model = entity_model_matrix(ent);
 
         switch (ent->type)
         {
@@ -439,12 +440,14 @@ void scene_render_wireframe(Scene *scene, Mat4 vp, Vec3 camera_pos,
         if (ent->chunked)
             continue;
 
+        Mat4 model = entity_model_matrix(ent);
+
         // Frustum culling via bounding sphere
         if (frustum)
         {
             Vec3 sphere_center;
             float sphere_radius;
-            entity_bounding_sphere(ent, &sphere_center, &sphere_radius);
+            entity_bounding_sphere(ent, model, &sphere_center, &sphere_radius);
             if (!frustum_test_sphere(frustum, sphere_center, sphere_radius))
             {
                 culled++;
@@ -452,7 +455,6 @@ void scene_render_wireframe(Scene *scene, Mat4 vp, Vec3 camera_pos,
             }
         }
 
-        Mat4 model = entity_model_matrix(ent);
         Mat4 mvp = mat4_mul(vp, model);
 
         int face_count = 0;
