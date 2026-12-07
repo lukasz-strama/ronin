@@ -4,7 +4,7 @@ A small 3D game engine written in C23 with a CPU-based renderer.
 
 No OpenGL or Vulkan rendering backend, no editor. Just C, a framebuffer and a simple API. SDL2 takes care of window creation, input and displaying the framebuffer.
 
-**Latest addition: dynamic lighting.**
+**Latest addition: Dynamic lighting**
 
 ![Lighting demo](docs/demo_lighting.gif)
 
@@ -88,7 +88,7 @@ The API is meant to be explored by reading [ronin.h](src/ronin.h) from top to bo
 
 ## Building
 
-You'll need GCC with C23 support, SDL2, Make and pkg-config. The only other external library is `stb_image`, downloaded automatically during the build.
+You'll need GCC with C23 support, SDL2 development files, Make and pkg-config. Make downloads `stb_image` on the first build.
 
 ```sh
 make                 # Build the demo
@@ -103,6 +103,24 @@ To build your own application:
 gcc -std=c23 -Isrc game.c libronin.a \
     $(pkg-config --cflags --libs sdl2) -lm -pthread -o game
 ```
+
+### Dependencies
+
+| Used by | Library |
+| --- | --- |
+| Engine | [SDL2](https://github.com/libsdl-org/SDL/tree/SDL2) from the system, [stb_image 2.30](https://github.com/nothings/stb/tree/6b5799bae8a1fe3792691ef4b72ae26434c3e799) |
+| Inspectable demo | [cJSON 1.7.19](https://github.com/DaveGamble/cJSON/tree/c859b25da02955fef659d658b8f324b5cde87be3) |
+| Inspector | [CPPFX 0.38.0](https://github.com/OryginalnaNazwa/CPPFX/tree/8dd4a31b7022ec4b03dfb08fd31de5dfad11b6b5), [raylib 6.0](https://github.com/raysan5/raylib/tree/dbc56a87da87d973a9c5baa4e7438a9d20121d28) with its bundled [GLFW](https://github.com/glfw/glfw), [nlohmann/json 3.12.0](https://github.com/nlohmann/json/tree/55f93686c01528224f448c19128836e7df245f72), optional system [Fontconfig](https://gitlab.freedesktop.org/fontconfig/fontconfig) |
+
+The engine also links the system math and POSIX threads libraries. The build downloads source dependencies at pinned revisions. You'll need curl or wget for the base build, curl for the inspectable demo, and a C++23 compiler, CMake 3.23 or newer, Git, and the Linux desktop development libraries required by raylib for the Inspector.
+
+## Ronin Inspector
+
+Ronin Inspector is a separate Linux window for poking at the running demo. Move the camera, edit entities and lights, change renderer settings, load maps, watch frame timings, or use the demo console without leaving the Inspector. The demo still draws the scene in its own window.
+
+From the repository root, run `make run-inspectable` in one terminal and `make run-inspector` in another. The Inspector connects automatically over a local Unix socket. Use `make inspector` if you just want to build it.
+
+![Ronin Inspector](docs/inspector.png)
 
 ## Examples
 
