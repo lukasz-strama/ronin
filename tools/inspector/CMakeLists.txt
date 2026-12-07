@@ -2,10 +2,16 @@ cmake_minimum_required(VERSION 3.23)
 project(RoninInspector LANGUAGES C CXX)
 
 include(FetchContent)
-FetchContent_Declare(CPPFX
+
+# CPPFX normally prefers a system raylib. Use the pinned source instead.
+set(CMAKE_DISABLE_FIND_PACKAGE_raylib TRUE)
+FetchContent_Declare(raylib # 6.0
+    GIT_REPOSITORY https://github.com/raysan5/raylib.git
+    GIT_TAG dbc56a87da87d973a9c5baa4e7438a9d20121d28)
+FetchContent_Declare(CPPFX # 0.38.0
     GIT_REPOSITORY https://github.com/OryginalnaNazwa/CPPFX.git
     GIT_TAG 8dd4a31b7022ec4b03dfb08fd31de5dfad11b6b5)
-FetchContent_Declare(nlohmann_json
+FetchContent_Declare(nlohmann_json # 3.12.0
     GIT_REPOSITORY https://github.com/nlohmann/json.git
     GIT_TAG 55f93686c01528224f448c19128836e7df245f72)
 set(CPPFX_BUILD_TESTS OFF CACHE BOOL "")
