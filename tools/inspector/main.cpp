@@ -1,9 +1,7 @@
 #include "connection.hpp"
+#include "inspector_font.hpp"
 
 #include <CPPFX/CPPFX.hpp>
-#ifdef RONIN_INSPECTOR_FONTCONFIG
-#include <fontconfig/fontconfig.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -59,45 +57,33 @@ std::string display(const json& value)
     return "—";
 }
 
-CPPFX::Font loadTerminalFont()
+class TerminalFont : public CPPFX::Font
 {
-    CPPFX::Font font(terminalFontPixels);
-    font.SetSpacing(0);
-#ifdef RONIN_INSPECTOR_FONTCONFIG
-    auto* pattern = FcNameParse(reinterpret_cast<const FcChar8*>("Iosevka Nerd Font Mono:style=Regular"));
-    if (!pattern)
-        return font;
-
-    FcConfigSubstitute(nullptr, pattern, FcMatchPattern);
-    FcDefaultSubstitute(pattern);
-    FcResult result;
-    auto* match = FcFontMatch(nullptr, pattern, &result);
-    FcPatternDestroy(pattern);
-    if (!match)
-        return font;
-
-    FcChar8* file = nullptr;
-    std::string path;
-    if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch)
-        path = reinterpret_cast<const char*>(file);
-    FcPatternDestroy(match);
-
-    if (!path.empty())
+public:
+    TerminalFont() : CPPFX::Font(terminalFontPixels)
     {
-        try
+        SetSpacing(0);
+        SetCharset(Charset::LATIN_EXTENDED);
+        AddCharset("–—");
+        const auto codepoints = GetCharset();
+        const auto loaded = LoadFontFromMemory(".ttf", inspectorFontBytes, sizeof(inspectorFontBytes),
+                                               static_cast<int>(std::lround(terminalFontPixels)),
+                                               codepoints.data(), static_cast<int>(codepoints.size()));
+        if (::IsFontValid(loaded) && loaded.texture.id != GetFontDefault().texture.id)
         {
-            font.AddCharset("—°");
-            font.SetLoadSize(static_cast<int>(std::lround(terminalFontPixels)));
-            font.LoadFont(path);
-        }
-        catch (const std::exception& error)
-        {
-            std::fprintf(stderr, "Ronin Inspector font: %s\n", error.what());
+            SetTextureFilter(loaded.texture, TEXTURE_FILTER_BILINEAR);
+            SetFont(loaded);
+            atlas = loaded;
         }
     }
-#endif
-    return font;
-}
+
+    ~TerminalFont() { ::UnloadFont(atlas); }
+    TerminalFont(const TerminalFont&) = delete;
+    TerminalFont& operator=(const TerminalFont&) = delete;
+
+private:
+    ::Font atlas{};
+};
 
 template<class Field>
 class InspectorField : public Field
@@ -230,7 +216,7 @@ struct Toggle
 class Inspector
 {
 public:
-    explicit Inspector(std::string socket) : terminalFont(loadTerminalFont()), connection(std::move(socket))
+    explicit Inspector(std::string socket) : connection(std::move(socket))
     {
         constexpr std::array titles{"Camera", "Entities", "Lights", "Renderer", "Map", "Performance", "Console"};
         auto* navigation = gui.AddHBox();
@@ -310,7 +296,7 @@ public:
     }
 
 private:
-    CPPFX::Font terminalFont;
+    TerminalFont terminalFont;
     GUI gui;
     Connection connection;
     bool ready = false;

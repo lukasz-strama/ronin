@@ -110,11 +110,13 @@ gcc -std=c23 -Isrc game.c libronin.a \
 | --- | --- |
 | Engine | [SDL2](https://github.com/libsdl-org/SDL/tree/SDL2) from the system, [stb_image 2.30](https://github.com/nothings/stb/tree/6b5799bae8a1fe3792691ef4b72ae26434c3e799) |
 | Inspectable demo | [cJSON 1.7.19](https://github.com/DaveGamble/cJSON/tree/c859b25da02955fef659d658b8f324b5cde87be3) |
-| Inspector | [CPPFX 0.38.0](https://github.com/OryginalnaNazwa/CPPFX/tree/8dd4a31b7022ec4b03dfb08fd31de5dfad11b6b5), [raylib 6.0](https://github.com/raysan5/raylib/tree/dbc56a87da87d973a9c5baa4e7438a9d20121d28) with its bundled [GLFW](https://github.com/glfw/glfw), [nlohmann/json 3.12.0](https://github.com/nlohmann/json/tree/55f93686c01528224f448c19128836e7df245f72), optional system [Fontconfig](https://gitlab.freedesktop.org/fontconfig/fontconfig) |
+| Inspector | [CPPFX 0.38.0](https://github.com/OryginalnaNazwa/CPPFX/tree/8dd4a31b7022ec4b03dfb08fd31de5dfad11b6b5), [raylib 6.0](https://github.com/raysan5/raylib/tree/dbc56a87da87d973a9c5baa4e7438a9d20121d28) with its bundled [GLFW](https://github.com/glfw/glfw), [nlohmann/json 3.12.0](https://github.com/nlohmann/json/tree/55f93686c01528224f448c19128836e7df245f72) |
 
 The engine also links the system math and POSIX threads libraries. The build downloads source dependencies at pinned revisions. You'll need curl or wget for the base build, curl for the inspectable demo, and a C++23 compiler, CMake 3.23 or newer, Git, and the Linux desktop development libraries required by raylib for the Inspector.
 
 ## Ronin Inspector
+
+The Inspector ships with an embedded Latin subset of Iosevka Nerd Font Mono (Iosevka 33.2.1, [Nerd Fonts 3.4.0](https://github.com/ryanoasis/nerd-fonts/tree/v3.4.0/patched-fonts/Iosevka)), under the [SIL Open Font License](tools/inspector/fonts/OFL-Iosevka.md).
 
 Ronin Inspector is a separate Linux window for poking at the running demo. Move the camera, edit entities and lights, change renderer settings, load maps, watch frame timings, or use the demo console without leaving the Inspector. The demo still draws the scene in its own window.
 

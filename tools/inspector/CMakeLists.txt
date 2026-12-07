@@ -25,8 +25,12 @@ set_target_properties(ronin-inspector PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_options(ronin-inspector PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ronin-inspector PRIVATE CPPFX::CPPFX nlohmann_json::nlohmann_json)
 
-find_package(Fontconfig QUIET)
-if(Fontconfig_FOUND)
-    target_compile_definitions(ronin-inspector PRIVATE RONIN_INSPECTOR_FONTCONFIG)
-    target_link_libraries(ronin-inspector PRIVATE Fontconfig::Fontconfig)
-endif()
+# Turn the checked-in font subset into bytes at configure time.
+set(inspector_font "${CMAKE_CURRENT_SOURCE_DIR}/fonts/inspector-mono.ttf")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${inspector_font}")
+file(READ "${inspector_font}" font_hex HEX)
+string(REGEX REPLACE "(..)" "0x\\1," font_bytes "${font_hex}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/inspector_font.hpp"
+    CONTENT "inline constexpr unsigned char inspectorFontBytes[] = {@font_bytes@};
+" @ONLY)
+target_include_directories(ronin-inspector PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
