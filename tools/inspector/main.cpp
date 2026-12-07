@@ -1,9 +1,11 @@
 #include "connection.hpp"
 
 #include <CPPFX/CPPFX.hpp>
+#ifdef RONIN_INSPECTOR_FONTCONFIG
+#include <fontconfig/fontconfig.h>
+#endif
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -17,7 +19,9 @@ using nlohmann::json;
 using namespace CPPFX;
 
 namespace {
-constexpr float contentY = 64;
+constexpr float contentY = 52;
+// Match the Konsole profile's 14-point Iosevka Nerd Font Mono at 96 logical DPI.
+constexpr float terminalFontPixels = 14.0f * 96.0f / 72.0f;
 constexpr int pageSize = 12;
 const json emptyObject = json::object();
 const json emptyArray = json::array();
@@ -55,45 +59,86 @@ std::string display(const json& value)
     return "—";
 }
 
-class NumberInput : public EditableSpinner
+CPPFX::Font loadTerminalFont()
+{
+    CPPFX::Font font(terminalFontPixels);
+    font.SetSpacing(0);
+#ifdef RONIN_INSPECTOR_FONTCONFIG
+    auto* pattern = FcNameParse(reinterpret_cast<const FcChar8*>("Iosevka Nerd Font Mono:style=Regular"));
+    if (!pattern)
+        return font;
+
+    FcConfigSubstitute(nullptr, pattern, FcMatchPattern);
+    FcDefaultSubstitute(pattern);
+    FcResult result;
+    auto* match = FcFontMatch(nullptr, pattern, &result);
+    FcPatternDestroy(pattern);
+    if (!match)
+        return font;
+
+    FcChar8* file = nullptr;
+    std::string path;
+    if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch)
+        path = reinterpret_cast<const char*>(file);
+    FcPatternDestroy(match);
+
+    if (!path.empty())
+    {
+        try
+        {
+            font.AddCharset("—°");
+            font.SetLoadSize(static_cast<int>(std::lround(terminalFontPixels)));
+            font.LoadFont(path);
+        }
+        catch (const std::exception& error)
+        {
+            std::fprintf(stderr, "Ronin Inspector font: %s\n", error.what());
+        }
+    }
+#endif
+    return font;
+}
+
+template<class Field>
+class InspectorField : public Field
 {
 public:
-    NumberInput() : Item("InspectorNumber"), EditableSpinner() {}
+    InspectorField() : Item(Field::GetClassID()) {}
 
-    void Defocus() override
+    void DrawMyself(float elapsed) const override
     {
-        if (!IsFocused() && !editArea.IsFocused())
+        Field::DrawMyself(0.75f);
+        if (!this->IsFocused() || std::fmod(elapsed, 1.0f) >= 0.5f || this->IsTextEmpty())
             return;
-        validate();
-        EditableSpinner::Defocus();
-    }
 
-    void DoFocusAction(float elapsed, Vector2 mouse) override
-    {
-        if (editArea.IsFocused())
-            validate();
-        EditableSpinner::DoFocusAction(elapsed, mouse);
-    }
+        std::string prefix = this->firstVisible ? "..." : "";
+        prefix += this->ShownFromTo(this->firstVisible, this->caretPosition);
+        const auto atlas = this->font.GetFont();
+        const float scale = this->font.GetFontSize() / atlas.baseSize;
+        float advance = 0;
+        for (const char* character = prefix.c_str(); *character;)
+        {
+            int bytes;
+            const int index = GetGlyphIndex(atlas, GetCodepointNext(character, &bytes));
+            const auto& glyph = atlas.glyphs[index];
+            const float width = glyph.advanceX ? glyph.advanceX : atlas.recs[index].width;
+            advance += width * scale + this->font.GetSpacing();
+            character += bytes;
+        }
 
-private:
-    void validate()
-    {
-        const std::string text = editArea.GetText();
-        float parsed;
-        const char* begin = text.data();
-        const char* end = begin + text.size();
-        if (begin != end && *begin == '+')
-            ++begin;
-        auto result = std::from_chars(begin, end, parsed);
-        if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(parsed))
-            editArea.SetText(std::to_string(GetValue()));
+        const float left = this->xAnchor + this->GetTextMargin();
+        const float x = left + std::min(advance, this->GetEditWidth());
+        const float height = this->font.GetFontSize();
+        const float top = this->yAnchor + (this->height - height) / 2;
+        DrawLineV({x, top}, {x, top + height}, this->font.colour.GetColour());
     }
 };
 
 class ConsoleOutput : public Item
 {
 public:
-    ConsoleOutput() : Item("ConsoleOutput"), font(20) { LetClicksThrough(); }
+    ConsoleOutput() : Item("ConsoleOutput"), font(terminalFontPixels) { LetClicksThrough(); }
+    void setFont(const CPPFX::Font& value) { font = value; }
     std::deque<std::string> lines;
     int offset = 0;
 
@@ -101,23 +146,24 @@ public:
 
     void DrawMyself(float) const override
     {
-        const int visible = std::max(1, static_cast<int>(height / 22));
+        const int visible = std::max(1, static_cast<int>(height / lineHeight()));
         int end = std::clamp(static_cast<int>(lines.size()) - offset, 0, static_cast<int>(lines.size()));
         int first = std::max(0, end - visible);
         BeginScissorMode(static_cast<int>(xAnchor), static_cast<int>(yAnchor),
                          static_cast<int>(width), static_cast<int>(height));
         for (int i = first; i < end; ++i)
-            font.DrawText(lines[static_cast<size_t>(i)], xAnchor, yAnchor + (i - first) * 22);
+            font.DrawText(lines[static_cast<size_t>(i)], xAnchor, yAnchor + (i - first) * lineHeight());
         EndScissorMode();
     }
 
     void scroll(int amount)
     {
-        const int visible = std::max(1, static_cast<int>(height / 22));
+        const int visible = std::max(1, static_cast<int>(height / lineHeight()));
         offset = std::clamp(offset + amount, 0, std::max(0, static_cast<int>(lines.size()) - visible));
     }
 
 private:
+    float lineHeight() const { return std::ceil(font.GetFontSize()) + 3; }
     CPPFX::Font font;
 };
 
@@ -159,7 +205,7 @@ struct NumberRow
     Panel panel;
     std::string group, key;
     HBox* row;
-    std::vector<NumberInput*> fields;
+    std::vector<NumericField*> fields;
     std::string target;
     bool dirty = false;
     EditState pending;
@@ -176,7 +222,7 @@ struct Toggle
 class Inspector
 {
 public:
-    explicit Inspector(std::string socket) : connection(std::move(socket))
+    explicit Inspector(std::string socket) : terminalFont(loadTerminalFont()), connection(std::move(socket))
     {
         constexpr std::array titles{"Camera", "Entities", "Lights", "Renderer", "Map", "Performance", "Console"};
         auto* navigation = gui.AddHBox();
@@ -224,17 +270,6 @@ public:
             refresh();
         }
 
-        if (IsKeyPressed(KEY_ENTER))
-        {
-            for (auto& row : numbers)
-                if (row.panel == active && row.row->IsVisible() &&
-                    std::ranges::any_of(row.fields, [](const auto* field) { return field->editArea.IsFocused(); }))
-                {
-                    apply(row);
-                    break;
-                }
-        }
-
         if (active == ConsolePanel)
         {
             if (commandInput->IsFocused())
@@ -253,7 +288,7 @@ public:
                     historyDraft = commandInput->GetText();
             }
             output->SetWidth(static_cast<float>(GetScreenWidth() - 24));
-            output->SetHeight(static_cast<float>(std::max(160, GetScreenHeight() - 182)));
+            output->SetHeight(static_cast<float>(std::max(160, GetScreenHeight() - 134)));
             Vector2 mouse = GetMousePosition();
             if (output->WasIClicked(mouse))
                 output->scroll(static_cast<int>(GetMouseWheelMove() * 3));
@@ -270,16 +305,17 @@ public:
     }
 
 private:
+    CPPFX::Font terminalFont;
     GUI gui;
     Connection connection;
     bool ready = false;
-    unsigned numericWidgetCount = 0;
     Panel active = CameraPanel;
     json snapshot = json::object();
     std::array<VBox*, PanelCount> panels{};
     std::deque<NumberRow> numbers;
     std::deque<Toggle> toggles;
 
+    Item* foregroundPicker = nullptr;
     SearchableDropDown* entityPicker = nullptr;
     DropDown<std::string>* lightPicker = nullptr;
     DropDown<int>* shading = nullptr;
@@ -303,37 +339,54 @@ private:
     size_t historyIndex = 0;
     std::string historyDraft;
 
+    void useTerminalFont(CPPFX::Font& font)
+    {
+        font.SetFontSize(terminalFont.GetFontSize());
+        font.SetSpacing(terminalFont.GetSpacing());
+        if (!terminalFont.IsDefaultFont())
+            font.SetFont(terminalFont.GetFont());
+    }
+
+    void useInputFont(TextField* widget)
+    {
+        useTerminalFont(widget->font);
+        useTerminalFont(widget->promptFont);
+    }
+
     Button* button(Box* parent, const std::string& label, std::function<void()> callback)
     {
         Button* widget = gui.AddButton();
+        useTerminalFont(widget->font);
         widget->SetText(label);
         widget->FitToText();
-        widget->SetHeight(36);
+        widget->SetWidth(std::ceil(widget->GetWidth()) + 4);
+        widget->SetHeight(28);
         widget->onClick.Set(std::move(callback));
         parent->AddItem(widget);
         return widget;
     }
 
-    Label* label(Box* parent, const std::string& value = "", float width = 950)
+    Label* label(Box* parent, const std::string& value = "", float width = 730)
     {
         Label* widget = gui.AddLabel();
+        useTerminalFont(widget->font);
         widget->DoNotExpandToTextAutomatically();
         widget->alignment.SetAlignment(Alignment::CENTRE_LEFT);
         widget->SetWidth(width);
-        widget->SetHeight(32);
+        widget->SetHeight(24);
         widget->SetText(value);
-        widget->LetClicksThrough();
         parent->AddItem(widget);
         return widget;
     }
 
     TextField* input(Box* parent, const std::string& prompt, float width)
     {
-        TextField* widget = gui.AddTextField();
+        TextField* widget = gui.AddItem<InspectorField<TextField>>();
+        useInputFont(widget);
         widget->DoNotExpandToTextAutomatically();
         widget->SetPromptText(prompt);
         widget->SetWidth(width);
-        widget->SetHeight(40);
+        widget->SetHeight(32);
         parent->AddItem(widget);
         return widget;
     }
@@ -351,35 +404,53 @@ private:
     template<typename T>
     void configurePicker(DropDown<T>* picker, Box* parent, float width)
     {
+        useTerminalFont(picker->font);
         picker->DoNotExpandToTextAutomatically();
         picker->SetWidth(width);
-        picker->SetHeight(38);
-        picker->list.SetItemInListHeight(31);
+        picker->SetHeight(30);
+        picker->list.SetItemInListHeight(27);
         picker->SetPriority(1);
+        picker->onFocus.Set([this, picker]
+        {
+            if (!picker->IsFocused() || foregroundPicker == picker)
+                return;
+            if (foregroundPicker)
+                foregroundPicker->SetPriority(1);
+            // CPPFX draws lower priority values last and hit-tests them first.
+            picker->SetPriority(0);
+            foregroundPicker = picker;
+            gui.SortOrder();
+        });
         parent->AddItem(picker);
     }
 
+    NumericField* numericField(Box* parent, float width, float minimum, float maximum, int decimals = 6)
+    {
+        auto* widget = gui.AddItem<InspectorField<NumericField>>();
+        useInputFont(widget);
+        widget->DoNotExpandToTextAutomatically();
+        widget->SetWidth(width);
+        widget->SetHeight(32);
+        widget->numberFormat.SetPrecision(decimals);
+        widget->numberFormat.SetTrailingZeros(NumberFormat::TRIM);
+        widget->SetLowerBound(minimum);
+        widget->SetUpperBound(maximum);
+        parent->AddItem(widget);
+        return widget;
+    }
+
     void number(Panel panel, Box* parent, std::string group, std::string key, const std::string& title,
-                int components = 1, float step = 1, float minimum = -1e8f, float maximum = 1e8f)
+                int components = 1, float minimum = -1e8f, float maximum = 1e8f, int decimals = 6)
     {
         auto* row = horizontal(parent);
         numbers.push_back({panel, std::move(group), std::move(key), row, {}, {}, false, {}});
         NumberRow& binding = numbers.back();
-        label(row, title, 230);
+        label(row, title, 180);
         for (int i = 0; i < components; ++i)
         {
-            auto* widget = gui.AddItem<NumberInput>("number-" + std::to_string(numericWidgetCount++));
-            widget->SetWidth(154);
-            widget->SetHeight(58);
-            widget->SetButtonsWidth(35);
-            widget->editArea.DoNotExpandToTextAutomatically();
-            widget->SetMinValue(minimum);
-            widget->SetMaxValue(maximum);
-            widget->SetMinLimit(true);
-            widget->SetMaxLimit(true);
-            widget->SetStep(step);
+            auto* widget = numericField(row, 118, minimum, maximum, decimals);
             widget->onChange.Set([&binding] { binding.dirty = true; });
-            row->AddItem(widget);
+            widget->onSubmit.Set([this, &binding] { apply(binding); });
             binding.fields.push_back(widget);
         }
         button(row, "Apply", [this, &binding] { apply(binding); });
@@ -388,6 +459,7 @@ private:
     void check(Panel panel, Box* parent, std::string group, std::string key, const std::string& title)
     {
         CheckBox* widget = gui.AddCheckBox();
+        useTerminalFont(widget->font);
         widget->SetWidth(22);
         widget->SetHeight(22);
         widget->SetText(title);
@@ -408,7 +480,7 @@ private:
         number(CameraPanel, panel, "camera", "yaw", "Yaw (degrees)");
         number(CameraPanel, panel, "camera", "pitch", "Pitch (degrees)");
         number(CameraPanel, panel, "camera", "fov", "Vertical FOV (degrees)");
-        number(CameraPanel, panel, "camera", "speed", "Fly speed", 1, 0.5f, 0);
+        number(CameraPanel, panel, "camera", "speed", "Fly speed", 1, 0);
         check(CameraPanel, panel, "camera", "collision", "Collision enabled");
         for (auto& entry : cameraLabels)
             entry = label(panel);
@@ -428,7 +500,8 @@ private:
         auto* panel = panels[EntitiesPanel];
         auto* browse = horizontal(panel);
         entityPicker = gui.AddSearchableDropDown();
-        configurePicker(entityPicker, browse, 380);
+        useInputFont(&entityPicker->searchArea);
+        configurePicker(entityPicker, browse, 285);
         entityPicker->onChange.Set([this]
         {
             auto id = entityPicker->GetCurrentValue();
@@ -449,9 +522,9 @@ private:
         number(EntitiesPanel, panel, "entity", "position", "Position X / Y / Z", 3);
         number(EntitiesPanel, panel, "entity", "rotation", "Rotation (degrees)", 3);
         number(EntitiesPanel, panel, "entity", "rotationSpeed", "Rotation speed (deg/s)", 3);
-        number(EntitiesPanel, panel, "entity", "scale", "Scale", 1, 0.1f, 0);
-        number(EntitiesPanel, panel, "entity", "specular", "Specular strength", 1, 0.05f, 0, 1);
-        number(EntitiesPanel, panel, "entity", "shininess", "Shininess", 1, 1, 0, 1000);
+        number(EntitiesPanel, panel, "entity", "scale", "Scale", 1, 0);
+        number(EntitiesPanel, panel, "entity", "specular", "Specular strength", 1, 0, 1);
+        number(EntitiesPanel, panel, "entity", "shininess", "Shininess", 1, 0, 1000);
         auto* flags = horizontal(panel);
         check(EntitiesPanel, flags, "entity", "pickable", "Pickable");
         check(EntitiesPanel, flags, "entity", "worldTexture", "World-space texture coordinates");
@@ -462,7 +535,7 @@ private:
         auto* panel = panels[LightsPanel];
         auto* browse = horizontal(panel);
         lightPicker = gui.AddDropDown<std::string>();
-        configurePicker(lightPicker, browse, 300);
+        configurePicker(lightPicker, browse, 245);
         lightPicker->onChange.Set([this]
         {
             auto id = lightPicker->GetCurrentValue();
@@ -475,7 +548,6 @@ private:
         removeLight = button(browse, "Remove", [this] { send({{"op", "removeLight"}, {"id", lightSelection}}); });
         button(browse, "Clear lights", [this] { command("light clear"); });
         button(browse, "Reset lighting", [this] { command("light reset"); });
-        check(LightsPanel, browse, "renderer", "lights", "Light visualization");
 
         auto* placement = horizontal(panel);
         auto* type = gui.AddDropDown<std::string>();
@@ -490,17 +562,8 @@ private:
         for (const auto& direction : {"here", "ahead", "right", "left", "above", "below"})
             offset->AddItem(direction);
         offset->SetCurrent("here");
-        auto* distance = gui.AddItem<NumberInput>("number-" + std::to_string(numericWidgetCount++));
-        distance->SetWidth(124);
-        distance->SetHeight(58);
-        distance->SetButtonsWidth(35);
-        distance->editArea.DoNotExpandToTextAutomatically();
-        distance->SetMinValue(0);
-        distance->SetMinLimit(true);
-        distance->SetMaxValue(1e8f);
-        distance->SetMaxLimit(true);
+        auto* distance = numericField(placement, 124, 0, 1e8f);
         distance->SetValue(5);
-        placement->AddItem(distance);
 
         auto expression = [offset, distance]
         {
@@ -530,14 +593,15 @@ private:
         direction->SetCurrent("forward");
         aimLight = button(aiming, "Aim selected", [this, direction] { command("light direction " + lightSelection + " " + direction->GetCurrentValue()); });
         check(LightsPanel, aiming, "light", "enabled", "Enabled");
+        check(LightsPanel, aiming, "renderer", "lights", "Light visualization");
         number(LightsPanel, panel, "light", "position", "Position X / Y / Z", 3);
-        number(LightsPanel, panel, "light", "direction", "Ray direction X / Y / Z", 3, 0.1f);
-        number(LightsPanel, panel, "light", "color", "Light RGB", 3, 1, 0, 255);
-        number(LightsPanel, panel, "light", "intensity", "Intensity", 1, 0.1f, 0, 1000);
-        number(LightsPanel, panel, "light", "range", "Range", 1, 1, 0);
-        number(LightsPanel, panel, "light", "cone", "Inner / outer (degrees)", 2, 1, 0, 90);
-        number(LightsPanel, panel, "ambient", "color", "Ambient RGB", 3, 1, 0, 255);
-        number(LightsPanel, panel, "ambient", "intensity", "Ambient intensity", 1, 0.05f, 0, 1000);
+        number(LightsPanel, panel, "light", "direction", "Ray direction X / Y / Z", 3);
+        number(LightsPanel, panel, "light", "color", "Light RGB", 3, 0, 255, 0);
+        number(LightsPanel, panel, "light", "intensity", "Intensity", 1, 0, 1000);
+        number(LightsPanel, panel, "light", "range", "Range", 1, 0);
+        number(LightsPanel, panel, "light", "cone", "Inner / outer (degrees)", 2, 0, 90);
+        number(LightsPanel, panel, "ambient", "color", "Ambient RGB", 3, 0, 255, 0);
+        number(LightsPanel, panel, "ambient", "intensity", "Ambient intensity", 1, 0, 1000);
     }
 
     static constexpr std::array shadingNames{"Unlit", "Flat", "Gouraud", "Phong"};
@@ -549,8 +613,13 @@ private:
         label(execution, "Shading", 130);
         shading = gui.AddDropDown<int>();
         configurePicker(shading, execution, 180);
+
         for (int i = 0; i < static_cast<int>(shadingNames.size()); ++i)
             shading->AddItem(shadingNames[static_cast<size_t>(i)], i);
+
+        shading->SetCurrent(shadingNames[1]);
+        shading->onChange.Disarm();
+
         shading->onChange.Set([this]
         {
             if (!shadingPending.seq && !shadingPending.waitSnapshot)
@@ -573,19 +642,19 @@ private:
         check(RendererPanel, debug, "renderer", "tiles", "Worker tiles");
         check(RendererPanel, debug, "renderer", "lights", "Light visualization");
 
-        number(RendererPanel, panel, "renderer", "workers", "Worker count", 1, 1, 1, 16);
-        number(RendererPanel, panel, "renderer", "resolution", "Render width / height", 2, 1, 1, 65535);
-        number(RendererPanel, panel, "renderer", "fogDistance", "Fog start / end", 2, 1, 0);
-        number(RendererPanel, panel, "renderer", "fogColor", "Fog RGB", 3, 1, 0, 255);
-        number(RendererPanel, panel, "renderer", "skyTop", "Sky top RGB", 3, 1, 0, 255);
-        number(RendererPanel, panel, "renderer", "skyBottom", "Sky bottom RGB", 3, 1, 0, 255);
+        number(RendererPanel, panel, "renderer", "workers", "Worker count", 1, 1, 16, 0);
+        number(RendererPanel, panel, "renderer", "resolution", "Render width / height", 2, 1, 65535, 0);
+        number(RendererPanel, panel, "renderer", "fogDistance", "Fog start / end", 2, 0);
+        number(RendererPanel, panel, "renderer", "fogColor", "Fog RGB", 3, 0, 255, 0);
+        number(RendererPanel, panel, "renderer", "skyTop", "Sky top RGB", 3, 0, 255, 0);
+        number(RendererPanel, panel, "renderer", "skyBottom", "Sky bottom RGB", 3, 0, 255, 0);
     }
 
     void buildMap()
     {
         auto* panel = panels[MapPanel];
         auto* actions = horizontal(panel);
-        pathInput = input(actions, "OBJ or LVL path", 450);
+        pathInput = input(actions, "OBJ or LVL path", 325);
         auto map = [this](const std::string& action)
         {
             send({{"op", "map"}, {"action", action}, {"path", pathInput->GetText()}});
@@ -601,8 +670,9 @@ private:
         button(browse, "Next", [this] { ++definitionPage; refresh(); });
         definitionPageLabel = label(browse, "", 420);
         definitions = gui.AddList<std::string>();
-        definitions->SetWidth(1000);
-        definitions->SetHeight(220);
+        useTerminalFont(definitions->font);
+        definitions->SetWidth(730);
+        definitions->SetHeight(115);
         definitions->SetPadding(3);
         definitions->LetClicksThrough();
         panel->AddItem(definitions);
@@ -613,11 +683,11 @@ private:
         auto* panel = panels[PerformancePanel];
         for (auto& entry : performanceLabels)
         {
-            entry = label(panel, "", 1150);
+            entry = label(panel, "", 730);
             entry->SetHeight(58);
         }
         plot = gui.AddItem<FramePlot>("frame-history");
-        plot->SetWidth(920);
+        plot->SetWidth(730);
         plot->SetHeight(150);
         panel->AddItem(plot);
     }
@@ -626,7 +696,7 @@ private:
     {
         auto* panel = panels[ConsolePanel];
         auto* commandRow = horizontal(panel);
-        commandInput = input(commandRow, "Ronin console command", 678);
+        commandInput = input(commandRow, "Ronin console command", 550);
         commandInput->onSubmit.Set([this] { executeInput(); });
         button(commandRow, "Execute", [this] { executeInput(); });
         auto* actions = horizontal(panel);
@@ -639,12 +709,14 @@ private:
             SetClipboardText(text.c_str());
         });
         autoScroll = gui.AddCheckBox();
+        useTerminalFont(autoScroll->font);
         autoScroll->SetText("Auto-scroll");
         autoScroll->SetWidth(22);
         autoScroll->SetHeight(22);
         autoScroll->SetPressed(true);
         actions->AddItem(autoScroll);
         output = gui.AddItem<ConsoleOutput>("console-output");
+        output->setFont(terminalFont);
         panel->AddItem(output);
     }
 
@@ -737,7 +809,6 @@ private:
         json values = json::array();
         for (auto* field : row.fields)
         {
-            field->Defocus();
             field->onChange.Disarm();
             values.push_back(field->GetValue());
         }
@@ -802,11 +873,8 @@ private:
             if (selected == current.end())
                 selected = std::ranges::find_if(current, [](const auto& pair) { return pair.second == "0"; });
             const std::string& label = selected->first;
-            if (picker->GetCurrentLabel() != label)
-            {
-                picker->SetCurrent(label);
-                picker->onChange.Disarm();
-            }
+            picker->SetCurrent(label);
+            picker->onChange.Disarm();
         }
     }
 
@@ -889,7 +957,7 @@ private:
         mapLabels[8]->SetText("Entities: " + field("entities") + "   Camera colliders: " + field("colliders"));
         const auto& list = item(map, "definitions", emptyArray);
         mapLabels[9]->SetText("Level entity definitions (" + std::to_string(list.size()) + ")");
-        constexpr size_t definitionPageSize = 8;
+        constexpr size_t definitionPageSize = 5;
         int pages = std::max(1, static_cast<int>((list.size() + definitionPageSize - 1) / definitionPageSize));
         definitionPage = std::clamp(definitionPage, 0, pages - 1);
         size_t begin = static_cast<size_t>(definitionPage) * definitionPageSize;
@@ -972,8 +1040,10 @@ private:
             {
                 for (auto* field : row.fields)
                 {
-                    field->Defocus();
+                    if (field->IsFocused())
+                        field->Defocus();
                     field->onChange.Disarm();
+                    field->onSubmit.Disarm();
                 }
                 row.target = id;
                 row.dirty = false;
@@ -983,7 +1053,7 @@ private:
                 continue;
 
             if (row.dirty || std::ranges::any_of(row.fields, [](const auto* field) {
-                    return field->editArea.IsFocused() || field->IsFocused() || field->onChange.IsArmed();
+                    return field->IsFocused() || field->onChange.IsArmed();
                 }))
                 continue;
 
@@ -992,10 +1062,9 @@ private:
                 auto* field = row.fields[i];
                 float next = value.is_array() ? value.at(i).get<float>() :
                              value.is_number() ? value.get<float>() : row.key == "shininess" ? 32 : 0;
-                // CPPFX renders numeric inputs with float and int formatting.
-                if (!std::isfinite(next) || std::abs(next) > 1e8f)
+                if (!std::isfinite(next))
                     continue;
-                if (field->GetValue() != next)
+                if (field->GetText() != field->numberFormat.Format(field->ClampValue(next)))
                 {
                     field->SetValue(next);
                     field->onChange.Disarm();
@@ -1049,10 +1118,10 @@ int main(int argc, char** argv)
     }
 
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
-    InitWindow(1260, 940, "Ronin Inspector");
+    InitWindow(800, 570, "Ronin Inspector");
     if (!IsWindowReady())
         return 1;
-    SetWindowMinSize(1100, 850);
+    SetWindowMinSize(750, 520);
     SetTargetFPS(60);
     {
         Inspector inspector(std::move(socket));
