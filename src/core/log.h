@@ -17,6 +17,8 @@ typedef enum
     LOG_LEVEL_ERROR
 } LogLevel;
 
+// Install or remove the optional application sink while no logging threads are active.
+void log_set_sink(void (*sink)(LogLevel level, const char *message));
 void log_output(LogLevel level, const char *file, int line, const char *fmt, ...);
 
 #define LOG_INFO(...) log_output(LOG_LEVEL_INFO, __FILE__, __LINE__, __VA_ARGS__)

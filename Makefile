@@ -36,8 +36,11 @@ DEMO_SUPPORT_OBJ = $(patsubst src/%.c,$(OBJDIR)/%.o,$(DEMO_SRC))
 MINIMAL_OBJ = $(OBJDIR)/examples/minimal.o
 MINIMAL_TARGET = $(OBJDIR)/examples/minimal
 
-STB_IMAGE_URL = https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
-STB_IMAGE_DEST = src/graphics/stb_image.h
+# stb_image 2.30, pinned to an immutable upstream revision.
+STB_IMAGE_REV = 6b5799bae8a1fe3792691ef4b72ae26434c3e799
+STB_IMAGE_DIR = $(OBJDIR)/deps/stb-$(STB_IMAGE_REV)
+STB_IMAGE_URL = https://raw.githubusercontent.com/nothings/stb/$(STB_IMAGE_REV)/stb_image.h
+STB_IMAGE_DEST = $(STB_IMAGE_DIR)/stb_image.h
 
 all: demo
 
@@ -62,15 +65,19 @@ $(STB_IMAGE_DEST):
 	@echo "Downloading stb_image.h..."
 	@mkdir -p $(dir $@)
 	@if command -v curl >/dev/null 2>&1; then \
-		curl -sL $(STB_IMAGE_URL) -o $@; \
+		curl -fsSL "$(STB_IMAGE_URL)" -o "$@.tmp"; \
 	elif command -v wget >/dev/null 2>&1; then \
-		wget -q $(STB_IMAGE_URL) -O $@; \
+		wget -q "$(STB_IMAGE_URL)" -O "$@.tmp"; \
 	else \
 		echo "Error: curl or wget is required to download dependencies."; \
 		exit 1; \
 	fi
+	mv "$@.tmp" "$@"
 
-$(OBJDIR)/%.o: src/%.c $(STB_IMAGE_DEST) Makefile
+$(OBJDIR)/graphics/texture.o: CFLAGS += -I $(STB_IMAGE_DIR)
+$(OBJDIR)/graphics/texture.o: $(STB_IMAGE_DEST)
+
+$(OBJDIR)/%.o: src/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
@@ -105,3 +112,50 @@ bench: $(OBJDIR)/bench_render
 -include $(OBJ:.o=.d) $(DEMO_OBJ:.o=.d) $(DEMO_SUPPORT_OBJ:.o=.d) $(MINIMAL_OBJ:.o=.d)
 
 .PHONY: all demo minimal run-minimal clean run test bench
+
+# Optional inspector and demo bridge. Default builds do not fetch these dependencies.
+# cJSON 1.7.19
+CJSON_REV = c859b25da02955fef659d658b8f324b5cde87be3
+CJSON_DIR ?= $(OBJDIR)/deps/cjson-$(CJSON_REV)
+CJSON_URL = https://raw.githubusercontent.com/DaveGamble/cJSON/$(CJSON_REV)
+INSPECTABLE = $(OBJDIR)/ronin-inspectable
+BRIDGE_OBJ = $(OBJDIR)/inspectable/bridge.o
+INSPECTABLE_DEMO_OBJ = $(OBJDIR)/inspectable/demo.o
+INSPECTOR_BUILD ?= $(OBJDIR)/inspector
+INSPECTOR_CMAKE_FLAGS ?=
+
+$(CJSON_DIR)/cJSON.c $(CJSON_DIR)/cJSON.h:
+	@mkdir -p $(CJSON_DIR)
+	curl -fsSL "$(CJSON_URL)/$(@F)" -o "$@.tmp"
+	mv "$@.tmp" "$@"
+
+$(OBJDIR)/inspectable/cJSON.o: $(CJSON_DIR)/cJSON.c $(CJSON_DIR)/cJSON.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BRIDGE_OBJ): examples/inspector_bridge/bridge.c $(CJSON_DIR)/cJSON.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -I $(CJSON_DIR) -MMD -MP -c $< -o $@
+
+$(INSPECTABLE_DEMO_OBJ): examples/demo.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DRONIN_INSPECTABLE -MMD -MP -c $< -o $@
+
+$(INSPECTABLE): $(INSPECTABLE_DEMO_OBJ) $(BRIDGE_OBJ) $(OBJDIR)/inspectable/cJSON.o $(DEMO_SUPPORT_OBJ) $(LIBRARY)
+	$(CC) $^ -o $@ $(LDFLAGS)
+
+inspectable: $(INSPECTABLE)
+
+run-inspectable: $(INSPECTABLE)
+	./$(INSPECTABLE)
+
+inspector:
+	cmake -S tools/inspector -B $(INSPECTOR_BUILD) -DCMAKE_BUILD_TYPE=Release $(INSPECTOR_CMAKE_FLAGS)
+	cmake --build $(INSPECTOR_BUILD) --parallel
+
+run-inspector: inspector
+	./$(INSPECTOR_BUILD)/ronin-inspector
+
+-include $(BRIDGE_OBJ:.o=.d) $(INSPECTABLE_DEMO_OBJ:.o=.d)
+
+.PHONY: inspectable run-inspectable inspector run-inspector

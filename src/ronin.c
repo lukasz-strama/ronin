@@ -1468,6 +1468,24 @@ bool roninLoadWorldGeometryFromFile(RoninEngine *engine, const char *path)
     return true;
 }
 
+bool roninGetWorldGeometryStatistics(const RoninEngine *engine, RoninWorldGeometryStatistics *statistics)
+{
+    if (!statistics || !engine->camera.map_grid)
+        return false;
+    const OBJMesh *mesh = &engine->world_mesh;
+    const ChunkGrid *chunks = &engine->chunk_grid;
+    const CollisionGrid *collision = &engine->collision_grid;
+    *statistics = (RoninWorldGeometryStatistics){
+        .vertices = mesh->position_count, .triangles = mesh->face_count,
+        .materials = mesh->material_count, .textures = mesh->texture_count,
+        .chunks = chunks->count, .bounds = mesh->bounds, .chunkSize = chunks->cell_size,
+        .chunkColumns = chunks->nx, .chunkRows = chunks->ny, .chunkLayers = chunks->nz,
+        .collisionColumns = collision->nx, .collisionRows = collision->ny,
+        .collisionLayers = collision->nz, .collisionCellSize = collision->cell_size,
+    };
+    return true;
+}
+
 void roninUnloadWorldGeometry(RoninEngine *engine)
 {
     engine->camera.map_grid = NULL;

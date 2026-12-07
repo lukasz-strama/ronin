@@ -72,6 +72,8 @@ void console_log(Console *con, const char *fmt, ...)
     va_start(args, fmt);
     vsnprintf(con->log[con->log_count], CONSOLE_LOG_LINE_LEN, fmt, args);
     va_end(args);
+    if (con->log_sink)
+        con->log_sink(con->log[con->log_count]);
     con->log_count++;
 
     // Reset scroll when new input comes in
@@ -135,13 +137,22 @@ bool demo_track_entity(CommandContext *ctx, RoninEntityId entity, const char *le
 {
     if (!entity)
         return false;
-    if (ctx->entity_slot_count >= DEMO_ENTITY_SLOT_LIMIT)
+    int slot = ctx->entity_slot_count;
+    if (slot >= DEMO_ENTITY_SLOT_LIMIT)
     {
-        roninDestroyEntity(ctx->engine, entity);
-        return false;
+        for (slot = ctx->first_entity_slot; slot < ctx->entity_slot_count; slot++)
+            if (!ctx->entities[slot].id)
+                break;
+        if (slot == DEMO_ENTITY_SLOT_LIMIT)
+        {
+            roninDestroyEntity(ctx->engine, entity);
+            return false;
+        }
     }
+    else
+        ctx->entity_slot_count++;
 
-    ctx->entities[ctx->entity_slot_count++] = (DemoEntity){.id = entity, .level_type = level_type};
+    ctx->entities[slot] = (DemoEntity){.id = entity, .level_type = level_type, .collider_index = -1};
     return true;
 }
 
@@ -203,13 +214,86 @@ bool console_report_entity(Console *con, const CommandContext *ctx, RoninEntityI
     return true;
 }
 
+void demo_add_entity_collider(CommandContext *ctx, RoninEntityId entity)
+{
+    int slot = demo_get_entity_slot(ctx, entity);
+    if (slot < 0)
+        return;
+    int index = roninGetCameraColliderCount(ctx->engine);
+    if (roninAddCameraColliderFromEntity(ctx->engine, entity))
+        ctx->entities[slot].collider_index = index;
+}
+
+static void update_demo_collider(CommandContext *ctx, int index, const AABB *replacement)
+{
+    AABB colliders[MAX_COLLIDERS];
+    int count = roninGetCameraColliderCount(ctx->engine);
+    if (index < 0 || index >= count)
+        return;
+    for (int i = 0; i < count; i++)
+        roninGetCameraColliderBounds(ctx->engine, i, &colliders[i]);
+
+    roninClearCameraColliders(ctx->engine);
+    for (int i = 0; i < count; i++)
+    {
+        if (i != index)
+            roninAddCameraCollider(ctx->engine, colliders[i]);
+        else if (replacement)
+            roninAddCameraCollider(ctx->engine, *replacement);
+    }
+    if (!replacement)
+        for (int i = 0; i < ctx->entity_slot_count; i++)
+            if (ctx->entities[i].collider_index > index)
+                ctx->entities[i].collider_index--;
+}
+
+void demo_refresh_entity_collider(CommandContext *ctx, RoninEntityId entity)
+{
+    int slot = demo_get_entity_slot(ctx, entity);
+    AABB bounds;
+    if (slot >= 0 && ctx->entities[slot].collider_index >= 0 &&
+        roninGetEntityBounds(ctx->engine, entity, &bounds))
+    {
+        bool finite = isfinite(bounds.min.x) && isfinite(bounds.min.y) && isfinite(bounds.min.z) &&
+                      isfinite(bounds.max.x) && isfinite(bounds.max.y) && isfinite(bounds.max.z);
+        update_demo_collider(ctx, ctx->entities[slot].collider_index, finite ? &bounds : NULL);
+        if (!finite)
+            ctx->entities[slot].collider_index = -1;
+    }
+}
+
+bool demo_remove_entity(CommandContext *ctx, RoninEntityId entity)
+{
+    int slot = demo_get_entity_slot(ctx, entity);
+    if (slot < 0 || !roninDestroyEntity(ctx->engine, entity))
+        return false;
+
+    update_demo_collider(ctx, ctx->entities[slot].collider_index, NULL);
+    ctx->entities[slot] = (DemoEntity){.collider_index = -1};
+    if (ctx->selected_entity == entity)
+        ctx->selected_entity = RONIN_INVALID_ENTITY_ID;
+    while (ctx->entity_slot_count > ctx->first_entity_slot &&
+           !ctx->entities[ctx->entity_slot_count - 1].id)
+        ctx->entity_slot_count--;
+    return true;
+}
+
+static void clear_demo_level(CommandContext *ctx)
+{
+    if (ctx->current_level)
+        roninUnloadLevel(ctx->engine, ctx->current_level);
+    ctx->current_level = NULL;
+    free(ctx->current_level_path);
+    ctx->current_level_path = NULL;
+}
+
 static void clear_level_sun(CommandContext *ctx)
 {
     roninDestroyLight(ctx->engine, ctx->level_sun);
     ctx->level_sun = RONIN_INVALID_LIGHT_ID;
 }
 
-static int load_demo_map(const char *path, CommandContext *ctx)
+int load_demo_map(const char *path, CommandContext *ctx)
 {
     char *saved_path = malloc(strlen(path) + 1);
     if (!saved_path)
@@ -223,6 +307,7 @@ static int load_demo_map(const char *path, CommandContext *ctx)
     }
 
     clear_level_sun(ctx);
+    clear_demo_level(ctx);
     RoninEntityId entity;
     while ((entity = roninGetEntityIdAtIndex(ctx->engine, 0)))
         roninDestroyEntity(ctx->engine, entity);
@@ -230,6 +315,7 @@ static int load_demo_map(const char *path, CommandContext *ctx)
     // Slot zero is reserved for the world in the demo's numeric commands.
     memset(ctx->entities, 0, sizeof(ctx->entities));
     ctx->entity_slot_count = 1;
+    ctx->first_entity_slot = 1;
     ctx->selected_entity = RONIN_INVALID_ENTITY_ID;
     roninClearCameraColliders(ctx->engine);
     roninSetCameraCollisionEnabled(ctx->engine, true);
@@ -240,18 +326,16 @@ static int load_demo_map(const char *path, CommandContext *ctx)
     return 0;
 }
 
-static bool spawn_demo_entity(CommandContext *ctx, const RoninModel *model, Vec3 position,
+RoninEntityId spawn_demo_entity(CommandContext *ctx, const RoninModel *model, Vec3 position,
                               float scale, const char *level_type)
 {
     RoninEntityId entity = roninCreateEntityFromModel(ctx->engine, model, position, scale);
     if (!demo_track_entity(ctx, entity, level_type))
-        return false;
+        return RONIN_INVALID_ENTITY_ID;
 
-    AABB bounds;
     roninSetEntityRotationSpeed(ctx->engine, entity, (Vec3){0, 0.8f, 0});
-    if (roninGetEntityBounds(ctx->engine, entity, &bounds))
-        roninAddCameraCollider(ctx->engine, bounds);
-    return true;
+    demo_add_entity_collider(ctx, entity);
+    return entity;
 }
 
 static void spawn_level_sun(CommandContext *ctx, Vec3 toward_sun)
@@ -272,12 +356,20 @@ static void spawn_level_sun(CommandContext *ctx, Vec3 toward_sun)
     ctx->level_sun = sun;
 }
 
-static int load_demo_level(const char *path, CommandContext *ctx)
+int load_demo_level(const char *path, CommandContext *ctx)
 {
     RoninEngine *engine = ctx->engine;
     RoninLevel *level = roninLoadLevelFromFile(engine, path);
     if (!level)
         return 1;
+
+    char *level_path = malloc(strlen(path) + 1);
+    if (!level_path)
+    {
+        roninUnloadLevel(engine, level);
+        return 1;
+    }
+    strcpy(level_path, path);
 
     const char *geometry = roninGetLevelWorldGeometryPath(engine, level);
     if (geometry)
@@ -285,6 +377,7 @@ static int load_demo_level(const char *path, CommandContext *ctx)
         if (load_demo_map(geometry, ctx) != 0)
         {
             roninUnloadLevel(engine, level);
+            free(level_path);
             return 1;
         }
     }
@@ -292,12 +385,14 @@ static int load_demo_level(const char *path, CommandContext *ctx)
     {
         clear_level_sun(ctx);
         // Keep static scenery when the level supplies only entity definitions.
-        for (int i = 0; i < ctx->entity_slot_count; i++)
+        int slots = ctx->entity_slot_count;
+        for (int i = 0; i < slots; i++)
         {
             RoninEntityId entity = ctx->entities[i].id;
             if (roninIsEntityPickable(engine, entity))
-                roninDestroyEntity(engine, entity);
+                demo_remove_entity(ctx, entity);
         }
+        ctx->entity_slot_count = slots;
         ctx->selected_entity = RONIN_INVALID_ENTITY_ID;
     }
 
@@ -330,12 +425,14 @@ static int load_demo_level(const char *path, CommandContext *ctx)
             LOG_WARN("Unknown entity type: %s", definition.type);
     }
 
-    roninUnloadLevel(engine, level);
+    clear_demo_level(ctx);
+    ctx->current_level = level;
+    ctx->current_level_path = level_path;
     LOG_INFO("Level loaded: %s", path);
     return 0;
 }
 
-static int save_demo_level(const char *path, const CommandContext *ctx)
+int save_demo_level(const char *path, const CommandContext *ctx)
 {
     FILE *fp = fopen(path, "w");
     if (!fp)
@@ -888,14 +985,13 @@ static void command_material(Console *con, const CommandContext *ctx, int count,
 }
 
 // Tokenize input and dispatch commands
-void console_execute(Console *con, CommandContext *ctx)
+void console_execute_command(Console *con, CommandContext *ctx, const char *command)
 {
-    if (con->cursor == 0)
+    if (!*command)
         return;
 
     char cmd[CONSOLE_INPUT_MAX];
-    strncpy(cmd, con->input, CONSOLE_INPUT_MAX);
-    cmd[CONSOLE_INPUT_MAX - 1] = '\0';
+    snprintf(cmd, sizeof(cmd), "%s", command);
 
     // Echo command to log
     char echo[CONSOLE_LOG_LINE_LEN];
@@ -915,10 +1011,7 @@ void console_execute(Console *con, CommandContext *ctx)
     }
 
     if (ntokens == 0)
-    {
-        console_clear_input(con);
         return;
-    }
 
     // --- help ---
     if (strcmp(tokens[0], "help") == 0)
@@ -1294,6 +1387,11 @@ void console_execute(Console *con, CommandContext *ctx)
         console_log(con, "Unknown command: %s", tokens[0]);
         console_log(con, "Type 'help' for commands.");
     }
+}
 
+void console_execute(Console *con, CommandContext *ctx)
+{
+    if (con->cursor != 0)
+        console_execute_command(con, ctx, con->input);
     console_clear_input(con);
 }
