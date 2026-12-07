@@ -4,7 +4,7 @@ project(RoninInspector LANGUAGES C CXX)
 include(FetchContent)
 FetchContent_Declare(CPPFX
     GIT_REPOSITORY https://github.com/OryginalnaNazwa/CPPFX.git
-    GIT_TAG 1f80177321c060c48652eafa21008b29822e15ba)
+    GIT_TAG 8dd4a31b7022ec4b03dfb08fd31de5dfad11b6b5)
 FetchContent_Declare(nlohmann_json
     GIT_REPOSITORY https://github.com/nlohmann/json.git
     GIT_TAG 55f93686c01528224f448c19128836e7df245f72)

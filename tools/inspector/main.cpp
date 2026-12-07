@@ -103,7 +103,8 @@ template<class Field>
 class InspectorField : public Field
 {
 public:
-    InspectorField() : Item(Field::GetClassID()) {}
+    static std::string GetClassID() { return "Inspector" + Field::GetClassID(); }
+    InspectorField() : Item(GetClassID()) {}
 
     void DrawMyself(float elapsed) const override
     {
@@ -137,7 +138,8 @@ public:
 class ConsoleOutput : public Item
 {
 public:
-    ConsoleOutput() : Item("ConsoleOutput"), font(terminalFontPixels) { LetClicksThrough(); }
+    static std::string GetClassID() { return "ConsoleOutput"; }
+    ConsoleOutput() : Item(GetClassID()), font(terminalFontPixels) { LetClicksThrough(); }
     void setFont(const CPPFX::Font& value) { font = value; }
     std::deque<std::string> lines;
     int offset = 0;
@@ -156,6 +158,11 @@ public:
         EndScissorMode();
     }
 
+    void DoHoverAction(float, Vector2) override
+    {
+        scroll(static_cast<int>(GetMouseWheelMove() * 3));
+    }
+
     void scroll(int amount)
     {
         const int visible = std::max(1, static_cast<int>(height / lineHeight()));
@@ -170,7 +177,8 @@ private:
 class FramePlot : public Item
 {
 public:
-    FramePlot() : Item("FramePlot") { LetClicksThrough(); }
+    static std::string GetClassID() { return "FramePlot"; }
+    FramePlot() : Item(GetClassID()) { LetClicksThrough(); }
     std::vector<double> samples;
 
     void DoFocusAction(float) override { Defocus(); }
@@ -289,9 +297,6 @@ public:
             }
             output->SetWidth(static_cast<float>(GetScreenWidth() - 24));
             output->SetHeight(static_cast<float>(std::max(160, GetScreenHeight() - 134)));
-            Vector2 mouse = GetMousePosition();
-            if (output->WasIClicked(mouse))
-                output->scroll(static_cast<int>(GetMouseWheelMove() * 3));
         }
 
         BeginDrawing();
@@ -686,7 +691,7 @@ private:
             entry = label(panel, "", 730);
             entry->SetHeight(58);
         }
-        plot = gui.AddItem<FramePlot>("frame-history");
+        plot = gui.AddItem<FramePlot>();
         plot->SetWidth(730);
         plot->SetHeight(150);
         panel->AddItem(plot);
@@ -715,7 +720,7 @@ private:
         autoScroll->SetHeight(22);
         autoScroll->SetPressed(true);
         actions->AddItem(autoScroll);
-        output = gui.AddItem<ConsoleOutput>("console-output");
+        output = gui.AddItem<ConsoleOutput>();
         output->setFont(terminalFont);
         panel->AddItem(output);
     }
